@@ -5,7 +5,9 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * IRI-28: Interpersonal Reactivity Index
  * 28-item measure of empathy across 4 dimensions.
- * Source: Davis (1983) — public domain via Fetzer Institute.
+ * Source: Davis (1980, 1983). Author copyright; no public-domain or redistribution grant.
+ * Research/educational use; redistribution rights not granted by this repository — see
+ * eckerd.edu/psychology/iri (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 interface IriItem {

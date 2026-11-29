@@ -6,7 +6,9 @@ import { scoreLikert } from "../scoring/engine";
  * Levenson IPC Locus of Control Scale
  * 24-item measure of three locus of control dimensions:
  * Internal (I), Powerful Others (P), Chance (C).
- * Source: Levenson (1981) — widely used, public domain for research.
+ * Source: Levenson (1981). Author copyright; permission-required per several sources.
+ * Research/educational use; redistribution rights not granted by this repository
+ * (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 type IpcScale = "internal" | "powerful_others" | "chance";

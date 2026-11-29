@@ -5,7 +5,10 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * Short Grit Scale (Grit-S)
  * 8-item measure of grit: Perseverance of Effort + Consistency of Interest.
- * Source: Duckworth & Quinn (2009) — public domain via Duckworth Lab.
+ * Source: Duckworth & Quinn (2009). Author copyright (Duckworth Lab): free for
+ * non-commercial research/education, reproduction in books/commercial outlets and commercial use
+ * prohibited. Redistribution rights not granted by this repository — see angeladuckworth.com
+ * (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 interface GritItem {

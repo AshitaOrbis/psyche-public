@@ -5,7 +5,9 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * Mindful Attention Awareness Scale (MAAS)
  * 15-item measure of dispositional mindfulness (attention and awareness).
- * Source: Brown & Ryan (2003) — public domain via GGSC Berkeley.
+ * Source: the 2003 article named in the citation field below. Author/APA copyright; no open
+ * redistribution license. Research/educational use; redistribution rights not granted by this
+ * repository (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  *
  * All items describe experiences of mindlessness/inattention.
  * Scale: 1 = Almost Always, 6 = Almost Never.

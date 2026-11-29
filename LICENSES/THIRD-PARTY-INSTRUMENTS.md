@@ -39,30 +39,29 @@ citation is the authoritative source for the instrument's actual terms; the
 advice.
 
 Where the repository reproduces a **public-domain reconstruction** of a
-proprietary construct (for example, the IPIP representations of HEXACO and the
-Big Five rather than the proprietary HEXACO-PI-R or NEO-PI-R item text), the
-public-domain reconstruction is what ships here, and it is classified FREE.
+proprietary construct (for example, the IPIP representation of the Big Five rather than the
+proprietary NEO-PI-R item text), the public-domain reconstruction is what ships
+here, and it is classified FREE.
 
 ---
 
-## Instruments whose item text IS covered by this repository's MIT License (FREE)
+## Instruments whose item text is public domain or under its source's own redistribution-permitting license (FREE)
 
-The verbatim item text for these instruments is public domain or released under
-a redistribution-permitting license. It is covered by the repository's MIT
-License. Attribution to the original authors is still expected as a matter of
-scholarly practice.
+The verbatim item text for these instruments is in the public domain or is
+released by its source under that source's own redistribution-permitting
+license (CC BY for the English IE-4). It is **not** relicensed under this
+repository's MIT License: each source's own terms govern its item text,
+including any attribution requirement. Where a row names an item whose source
+was not identified, that item is outside this statement. Attribution to the
+original authors is still expected as a matter of scholarly practice.
 
 | Instrument | File(s) | Author(s) | License status of item text |
 |------------|---------|-----------|------------------------------|
 | IPIP-NEO-60 / 120 / 300 (Big Five) | `web/src/instruments/ipip-neo-60.ts`, `ipip-neo-120.ts`, `ipip-neo-300.ts` | Goldberg (IPIP); 120-item form via Johnson; 60-item via Maples-Keller et al. (2019). 60-item data sourced from the MIT-licensed npm package `b5-johnson-120-ipip-neo-pi-r`. | Public domain (IPIP items, ipip.ori.org) |
 | RIASEC markers (48) | `web/src/instruments/riasec-48.ts` | IPIP / Goldberg (Holland RIASEC markers) | Public domain (IPIP items) |
-| HEXACO-60 (IPIP representation) | `web/src/instruments/hexaco-60.ts` | IPIP representation of HEXACO (ipip.ori.org); construct: Ashton & Lee (2009) | Public domain (IPIP items; not the proprietary HEXACO-PI-R) |
-| HEXACO-200 (IPIP representation) | `web/src/instruments/hexaco-200.ts` | IPIP representation of HEXACO-PI-R (ipip.ori.org); construct: Lee & Ashton (2004, 2018) | Public domain (IPIP items; not the proprietary HEXACO-PI-R) |
 | Rosenberg Self-Esteem Scale (RSES) | `web/src/instruments/rosenberg.ts` | Rosenberg, M. (1965) | Public domain (per University of Maryland, holder of Rosenberg's papers) |
 | PHQ-9 + GAD-7 | `web/src/instruments/phq9-gad7.ts` | Kroenke, Spitzer & Williams (2001); Spitzer et al. (2006); developed with an educational grant from Pfizer | Free to reproduce/distribute without permission (released by Pfizer without copyright restriction) |
-| Satisfaction With Life Scale (SWLS) | `web/src/instruments/swls.ts` | Diener, Emmons, Larsen & Griffin (1985) | Public domain (per the Diener scales page) |
-| Moral Foundations Questionnaire 2 (MFQ-2) | `web/src/instruments/mfq-2.ts` | Atari, Haidt, Graham et al. (2023) | Open access / Creative Commons (CC BY) — redistribution permitted with attribution |
-| IE-4 Locus of Control | `web/src/instruments/loc-ie4.ts` | Kovaleva, Beierlein, Kemper & Rammstedt (2012); GESIS | Open access (CC BY); English adaptation published open access |
+| IE-4 Locus of Control | `web/src/instruments/loc-ie4.ts` | Kovaleva, Beierlein, Kemper & Rammstedt (2012), including its English adaptation; validation: Nießen, Schmidt, Groskurth, Rammstedt & Lechner (2022); GESIS | CC BY: three of the file's four items are the English wording published in Nießen et al. (2022), *PLOS ONE*, doi:10.1371/journal.pone.0271289, an open-access article under the Creative Commons Attribution License. The file's other item ("My life is determined by my own actions.") is not in that article, whose first English item is "I'm my own boss."; its source was not identified. The German original (Kovaleva et al., 2012) is offered for non-commercial research only and is not the wording used here |
 
 ---
 
@@ -103,6 +102,10 @@ obtain permission from the rights holder or see the cited source.
 | Self-Control Scale (Tangney SCS, 36-item) | `web/src/instruments/tangney-scs.ts` | Tangney, Baumeister & Boone (2004) | Author/publisher copyright; no explicit redistribution grant. Research/educational use; redistribution rights not granted by this repository |
 | Maximization Scale (MS-13) | `web/src/instruments/maximization.ts` | Schwartz et al. (2002); short form Nenkov et al. (2008) | Author/publisher copyright; research availability is not a redistribution license. Research/educational use; redistribution rights not granted by this repository |
 | Zimbardo Time Perspective Inventory (ZTPI) | `web/src/instruments/ztpi.ts` | Zimbardo & Boyd (1999) | © 1999 Zimbardo & Boyd, all rights reserved; online test access is not redistribution permission. Research/educational use; redistribution rights not granted by this repository |
+| Satisfaction With Life Scale (SWLS) | `web/src/instruments/swls.ts` | Diener, Emmons, Larsen & Griffin (1985) | Author copyright: "The scale is copyrighted but is free to use without permission or charge by researchers as long as credit is given to the authors of the scale"; "The use of this scale is permitted for non-commercial purposes only." No redistribution grant. Research/educational use; redistribution rights not granted by this repository — see eddiener.com/satisfaction-with-life-scale-swls/ |
+| HEXACO-60 | `web/src/instruments/hexaco-60.ts` | Ashton & Lee (2009) | Author copyright: 54 of the file's 60 items are word for word the authors' own HEXACO-PI-R wording as posted in their 60- and 100-item forms (44 of them in the 60-item form), and none is word for word an IPIP item. The authors' page offers the forms "free of charge, but only for the purpose of non-profit academic research" and states: "we do not allow researchers to collect data through an online survey site or an app accessible by the general public." No redistribution grant. Redistribution rights not granted by this repository — see hexaco.org/hexaco-inventory |
+| HEXACO-200 (HEXACO-PI-R) | `web/src/instruments/hexaco-200.ts` | Lee & Ashton (2004, 2018) | Author copyright: 58 of the file's 198 items are word for word the authors' HEXACO-PI-R wording as posted in their 60- and 100-item forms, and none is identical to a complete IPIP item; the others were not compared with the authors' full form, which is not posted. The authors' page offers its 60- and 100-item forms on the terms quoted for HEXACO-60 and directs readers to request the 200-item form from the authors; no redistribution grant was found. Redistribution rights not granted by this repository — see hexaco.org/hexaco-inventory |
+| Moral Foundations Questionnaire 2 (MFQ-2) | `web/src/instruments/mfq-2.ts` | Atari, Haidt, Graham et al. (2023); MFQ-30: Graham, Nosek, Haidt et al. (2011) | Publisher copyright: 15 of the file's 36 items are MFQ-30 items printed in Graham et al. (2011), *Journal of Personality and Social Psychology* ("© 2011 American Psychological Association"), with no redistribution license. The MFQ-2's CC BY license (its authors' OSF project srtxn) covers MFQ-2 wording; two of the file's other items are MFQ-2 items, and the rest were not traced to either questionnaire. Redistribution rights not granted by this repository — see the cited articles |
 
 ---
 

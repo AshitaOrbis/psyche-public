@@ -3,9 +3,11 @@ import { registerInstrument } from "./registry";
 import { scoreLikert } from "../scoring/engine";
 
 /**
- * HEXACO-200 (IPIP version)
+ * HEXACO-200 (HEXACO-PI-R)
  * 200-item measure of 6 personality factors with 24 facets (4 per domain, ~8 items each).
- * Source: IPIP representation of HEXACO-PI-R (ipip.ori.org) — public domain.
+ * Source: HEXACO-PI-R wording (Lee & Ashton; hexaco.org): 58 of its 198 items word for word.
+ * Copyrighted by its authors; hexaco.org offers its forms free of charge only for non-profit
+ * academic research (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  * Based on: Lee & Ashton (2004, 2018). HEXACO Personality Inventory-Revised.
  */
 
@@ -90,8 +92,8 @@ function buildScales(): Scale[] {
   return scales;
 }
 
-// IPIP-HEXACO 200 items — 8-9 items per facet, 24 facets
-// All items from the public domain IPIP (ipip.ori.org)
+// HEXACO-200 items — 8-9 items per facet, 24 facets
+// Item wording: 58 of 198 items word for word the authors' HEXACO-PI-R (see LICENSES/THIRD-PARTY-INSTRUMENTS.md)
 const ITEMS: HexacoItem[] = [
   // ─── Honesty-Humility ─────────────────────────────
 
@@ -359,7 +361,7 @@ const hexaco200: Instrument = {
   description:
     "Full 200-item HEXACO personality inventory with facet-level measurement. 6 domains, 24 facets (~8 items per facet). Provides detailed personality assessment including Honesty-Humility.",
   citation:
-    "Lee, K., & Ashton, M. C. (2018). Psychometric properties of the HEXACO-200. Assessment, 25(5), 543-556. IPIP items from ipip.ori.org (public domain).",
+    "Lee, K., & Ashton, M. C. (2018). Psychometric properties of the HEXACO-200. Assessment, 25(5), 543-556. Item wording: 58 of 198 items word for word the authors' HEXACO-PI-R (hexaco.org).",
   itemCount: ITEMS.length,
   estimatedMinutes: 25,
   scales: buildScales(),

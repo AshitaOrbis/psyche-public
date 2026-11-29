@@ -5,7 +5,9 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * ERQ-10: Emotion Regulation Questionnaire
  * 10-item measure of habitual emotion regulation strategies.
- * Source: Gross & John (2003) — Stanford Psychophysiology Lab, public domain.
+ * Source: Gross & John (2003). Author copyright; research use commonly permitted but no
+ * redistribution grant. Redistribution rights not granted by this repository — see the Stanford
+ * Psychophysiology Lab / original article (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 interface ErqItem {

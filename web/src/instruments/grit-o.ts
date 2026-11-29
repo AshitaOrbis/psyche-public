@@ -5,7 +5,10 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * Original Grit Scale (Grit-O)
  * 12-item measure of grit: Perseverance of Effort + Consistency of Interest + Overall composite.
- * Source: Duckworth, Peterson, Matthews, & Kelly (2007) — public domain via Duckworth Lab.
+ * Source: Duckworth, Peterson, Matthews, & Kelly (2007). Author copyright (Duckworth Lab): free for
+ * non-commercial research/education only; reproduction/commercial use prohibited. Redistribution
+ * rights not granted by this repository — see angeladuckworth.com
+ * (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  * Extends Grit-S (8 items) with 4 additional items (2 per subscale).
  */
 

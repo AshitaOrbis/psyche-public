@@ -5,7 +5,9 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * Satisfaction With Life Scale (SWLS)
  * 5-item measure of global life satisfaction.
- * Source: Diener, Emmons, Larsen, & Griffin (1985) — public domain.
+ * Source: Diener, Emmons, Larsen, & Griffin (1985). Copyrighted by its authors; per
+ * eddiener.com/satisfaction-with-life-scale-swls/, free for researchers with credit to
+ * the authors and for non-commercial purposes only (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 const ITEMS = [

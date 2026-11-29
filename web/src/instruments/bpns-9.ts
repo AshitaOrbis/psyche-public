@@ -5,7 +5,10 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * BPNS-9: Basic Psychological Needs Satisfaction Scale (Short Form)
  * 9-item measure of three fundamental human needs from Self-Determination Theory.
- * Source: Deci & Ryan — SDT website, public domain.
+ * Source: Center for Self-Determination Theory (authors in the citation field below). Copyright SDT
+ * center; academic use permitted, commercial permission required; no redistribution grant.
+ * Redistribution rights not granted by this repository — see selfdeterminationtheory.org
+ * (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 interface BpnsItem {

@@ -5,7 +5,10 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * ECR-R: Experiences in Close Relationships—Revised
  * 36-item measure of adult attachment: Anxiety and Avoidance.
- * Source: Fraley, Waller, & Brennan (2000) — public domain.
+ * Source: Fraley, Waller, & Brennan (2000). Author copyright (items posted for use/copying on the
+ * author's page, but no public-domain or redistribution grant). Research/educational use;
+ * redistribution rights not granted by this repository — see
+ * labs.psychology.illinois.edu/~rcfraley/measures/ecrr.htm (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 interface EcrItem {

@@ -3,9 +3,11 @@ import { registerInstrument } from "./registry";
 import { scoreLikert } from "../scoring/engine";
 
 /**
- * HEXACO-60 (IPIP version)
+ * HEXACO-60
  * 60-item measure of 6 personality factors including Honesty-Humility.
- * Source: IPIP representation of HEXACO (ipip.ori.org) — public domain.
+ * Source: the authors' own HEXACO-PI-R wording (Ashton & Lee; hexaco.org) for 54 of its 60
+ * items, word for word, in their posted 60- and 100-item forms; none is word for word an IPIP item. Copyrighted by its authors; hexaco.org offers the forms free of charge only
+ * for non-profit academic research (see LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  * Ashton & Lee (2009). The HEXACO-60: A short measure of the major dimensions of personality.
  */
 
@@ -24,7 +26,7 @@ const SCALES = [
   { id: "op", name: "Openness to Experience", description: "Aesthetic appreciation, inquisitiveness, creativity, unconventionality" },
 ];
 
-// HEXACO-60 IPIP items (public domain from ipip.ori.org)
+// HEXACO-60 items (54 of 60 word for word the authors' wording; see LICENSES/THIRD-PARTY-INSTRUMENTS.md)
 const ITEMS: HexacoItem[] = [
   // Honesty-Humility (10 items)
   { text: "I would never accept a bribe, even if it were very large.", scale: "hh", reversed: false },
@@ -106,7 +108,7 @@ const hexaco60: Instrument = {
   description:
     "6-factor personality model including Honesty-Humility, which is not measured by the Big Five. Provides a complementary perspective to NEO instruments.",
   citation:
-    "Ashton, M. C., & Lee, K. (2009). The HEXACO-60: A short measure of the major dimensions of personality. Journal of Personality Assessment, 91, 340-345. IPIP items from ipip.ori.org.",
+    "Ashton, M. C., & Lee, K. (2009). The HEXACO-60: A short measure of the major dimensions of personality. Journal of Personality Assessment, 91, 340-345. Item wording: 54 of 60 items word for word the authors' HEXACO-PI-R wording, as posted in their 60- and 100-item forms (hexaco.org).",
   itemCount: 60,
   estimatedMinutes: 8,
   scales: SCALES,
