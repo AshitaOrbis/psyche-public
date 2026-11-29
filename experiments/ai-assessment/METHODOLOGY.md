@@ -1,5 +1,35 @@
 # AI Personality Assessment — Methodology Notes
 
+## Frozen research battery
+
+The private `run.ts` defaults to the battery in `SCORING-SPEC-2026-07-25.md §2`:
+19 quantitative instruments with 629 items, followed by 10 unscored open-ended
+questions. It selects the 16-item `phq9-gad7` explicitly. Public web tiers use the
+15-item `phq8-gad7` and evolve separately; they do not define this research freeze.
+This default also applies to `run-astra-battery.sh` and other direct runner calls.
+
+Before any subject call (including the Claude model-id probe), the runner checks
+the declared count and actual item-array length of each selected frozen instrument.
+A default quantitative resume refuses results containing instruments outside the
+frozen battery, including the public PHQ-8 screener. Preserve such an output and
+choose a fresh `PSYCHE_RESULT_NAME`; do not merge it into a frozen comparison arm.
+
+`PSYCHE_ONLY_INSTRUMENT` and item budgets still support partial collection.
+`PSYCHE_ONLY_OPEN_ENDED=1` still supports interview-only continuation.
+`PSYCHE_INSTRUMENTS` explicitly opts into a custom instrument list, including heavy
+supplements or an intentional PHQ-8 run; those lists are outside the frozen default.
+Filters leaving neither quantitative instruments nor an interview selected fail
+before any subject call or output replacement.
+`responseValidity.validRate` measures answers among administered quantitative items,
+not completion of the frozen battery. The open-ended interview is excluded from
+that denominator.
+
+Offline regression (Node 24+; no model calls):
+
+```sh
+NODE_OPTIONS=--experimental-vm-modules npx tsx test-frozen-battery.ts
+```
+
 ## Chunk Size Investigation
 
 Before running the multi-model comparison, we tested how batching granularity affects AI personality scores on the IPIP-NEO-300 (Big Five, 300 items) using Claude Haiku 4.5.

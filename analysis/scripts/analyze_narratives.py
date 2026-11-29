@@ -6,10 +6,10 @@ or GPT-5.4 via `codex exec`) on text samples, then compares against the Psyche
 merged profile to assess personality signal preservation and cross-model agreement.
 
 Narrative levels (Opus-generated first-person narratives):
-  v2-full     - Full v2 author_first_person.md (33K words)
+  v2-full     - Full v2 owner-POV narrative (33K words)
   v2-arc1     - v2 chapters 1-13 only (27K words, no ***REMOVED*** overlap)
   v2-arc2     - v2 chapters 14-18 only (8.8K words, overlaps with ***REMOVED***)
-  subject       - Full subject author_first_person.md (24K words)
+  subject       - Full subject-dir owner-POV narrative (24K words)
   combined    - Both full author-PoV files (57K words)
   arc1-subject  - v2 ch 1-13 + subject full (51K words, overlap removed)
 
@@ -34,6 +34,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -46,6 +47,7 @@ from pathlib import Path
 ANALYSIS_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ANALYSIS_ROOT))
 
+from psyche_analysis.corpus.manager import load_redactor, redact_samples
 from psyche_analysis.corpus.types import TextSample
 from psyche_analysis.methods.empath_analysis import (
     EMPATH_TO_BIG_FIVE,
@@ -76,33 +78,56 @@ def _subject_dir() -> str:
     return name
 
 
+def _self_file_token() -> str:
+    """On-disk filename token for the SUBJECT'S OWN first-person narratives.
+
+    The 2026-06-22 privacy purge (BACKLOG.md:75) put the subject's narrative
+    DIRECTORY token behind PSYCHE_SUBJECT_DIR, but renamed the owner-POV FILE to
+    a neutral literal in code only — on disk those files still carry a
+    first-name token. Every level wanting the subject's own voice has pointed at
+    a filename that exists nowhere since that commit. This gives the owner token
+    the same env indirection the subject token got, resolved from
+    PSYCHE_SELF_NAMES — already required by corpus/academic.py and corpus/sms.py,
+    so no new env var and no name enters this public tree.
+
+    Unset PSYCHE_SELF_NAMES returns the neutral stem "author": the literal that
+    exists nowhere, so an unconfigured tree fails with ENOENT rather than
+    resolving to some other person's narrative. Fail closed, like
+    narrative_author() below.
+    """
+    first = os.environ.get("PSYCHE_SELF_NAMES", "").split(",")[0].strip().lower()
+    token = first.split()[0] if first else ""
+    return token or "author"
+
+
 # --- Paths ---
 WORKSPACE = Path(__file__).parent.parent.parent.parent  # claudeworkspace/
 NARRATIVES = WORKSPACE / "research" / "voice-clone" / "narratives" / "output"
 SUBJECT_DIR = _subject_dir()  # on-disk subject token (env-resolved; not hardcoded)
+SELF_NARRATIVE = f"{_self_file_token()}_first_person.md"  # owner-POV basename (env-resolved)
 PROFILES = WORKSPACE / "psyche" / "profiles" / "analysis"
 
-V2_AUTHOR_FULL = NARRATIVES / "v2" / "author_first_person.md"
-SUBJECT_AUTHOR_FULL = NARRATIVES / SUBJECT_DIR / "author_first_person.md"
+V2_AUTHOR_FULL = NARRATIVES / "v2" / SELF_NARRATIVE
+SUBJECT_AUTHOR_FULL = NARRATIVES / SUBJECT_DIR / SELF_NARRATIVE
 V2_CHAPTERS_DIR = NARRATIVES / "v2" / "chapters" / SUBJECT_DIR
 SUBJECT_CHAPTERS_DIR = NARRATIVES / SUBJECT_DIR / "chapters" / SUBJECT_DIR
 
 # 1M context experiment outputs
 EXPERIMENTS_1M = WORKSPACE / "research" / "voice-clone" / "narratives" / "experiments" / "1m-context"
-SUBJECT_1M_AUTHOR = EXPERIMENTS_1M / SUBJECT_DIR / "author_first_person.md"
-V2_1M_AUTHOR = EXPERIMENTS_1M / SUBJECT_DIR / "author_first_person.md"
+SUBJECT_1M_AUTHOR = EXPERIMENTS_1M / SUBJECT_DIR / SELF_NARRATIVE
+V2_1M_AUTHOR = EXPERIMENTS_1M / SUBJECT_DIR / SELF_NARRATIVE
 
 # 1M ablation experiment outputs
-SUBJECT_FILTERED_AUTHOR = EXPERIMENTS_1M / f"{SUBJECT_DIR}-filtered" / "author_first_person.md"
-SUBJECT_LONG_AUTHOR = EXPERIMENTS_1M / f"{SUBJECT_DIR}-long" / "author_first_person.md"
+SUBJECT_FILTERED_AUTHOR = EXPERIMENTS_1M / f"{SUBJECT_DIR}-filtered" / SELF_NARRATIVE
+SUBJECT_LONG_AUTHOR = EXPERIMENTS_1M / f"{SUBJECT_DIR}-long" / SELF_NARRATIVE
 
 # GPT-generated narrative (cross-model generation experiment)
 EXPERIMENTS_GPT = WORKSPACE / "research" / "voice-clone" / "narratives" / "experiments" / "gpt-generation"
-SUBJECT_GPT_AUTHOR = EXPERIMENTS_GPT / "author_first_person.md"
+SUBJECT_GPT_AUTHOR = EXPERIMENTS_GPT / SELF_NARRATIVE
 
 # R4: Second Opus generation (generation variance experiment)
 EXPERIMENTS_R4 = WORKSPACE / "research" / "voice-clone" / "narratives" / "experiments" / "r4-second-generation"
-SUBJECT_R4_AUTHOR = EXPERIMENTS_R4 / "author_first_person.md"
+SUBJECT_R4_AUTHOR = EXPERIMENTS_R4 / SELF_NARRATIVE
 
 ORIGINAL_EMPATH = PROFILES / "empath.json"
 ORIGINAL_LLM = PROFILES / "llm-claude.json"
@@ -149,6 +174,17 @@ from personality_inference import (  # noqa: E402
 
 # --- LLM inference backends (Claude via `claude -p`, GPT via `codex exec`) ---
 
+# bq-6945: provenance of every Claude call made in this process (requested model,
+# resolved model ids from modelUsage, session id), so a run file can say which model
+# actually scored it.
+CALL_PROVENANCE: list[dict] = []
+
+# Levels whose single narrative file --narrative-path may replace (bq-6945).
+NARRATIVE_PATH_LEVELS = {"subject-long"}
+
+RUN_TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
 def _call_claude(prompt: str, system: str, model: str = "opus", timeout: int = 300) -> str:
     """Call Claude via isolated `claude -p --safe-mode` CLI.
 
@@ -161,7 +197,10 @@ def _call_claude(prompt: str, system: str, model: str = "opus", timeout: int = 3
     """
     from psyche_analysis.isolation import call_claude_isolated
 
-    return call_claude_isolated(prompt, system=system, model=model, timeout=timeout)
+    capture: dict = {}
+    text = call_claude_isolated(prompt, system=system, model=model, timeout=timeout, capture=capture)
+    CALL_PROVENANCE.append(capture)
+    return text
 
 
 def _call_codex(prompt: str, system: str, model: str = "gpt-5.4") -> str:
@@ -341,7 +380,8 @@ def analyze_big_five_cli(
     Otherwise, chunks the text for sequential analysis.
     """
     assert_self_only(samples, "analyze_big_five_cli")  # bq-276: outbound boundary
-    call_fn = _call_codex if backend == "codex" else _call_claude
+    samples = redact_outbound(samples, "analyze_big_five_cli")  # row 467
+    call_fn = redacting_backend(_call_codex if backend == "codex" else _call_claude, "analyze_big_five_cli")
 
     system = SYSTEM_PROMPT
     if debiased_prompt:
@@ -399,7 +439,29 @@ def analyze_big_five_cli(
     if not all_results:
         raise ValueError("No valid results from any chunk")
 
-    return _merge_big_five_results(all_results, chunks)
+    merged = _merge_big_five_results(all_results, chunks)
+    # bq-6945: say how many chunks were actually scored (a parse or backend failure
+    # above drops a chunk and the merge silently averages the rest), and how many
+    # carried a finite score for every one of N, E, O, A, C.
+    merged["chunks_total"] = len(chunks)
+    merged["chunks_analyzed"] = len(all_results)
+    merged["chunks_complete"] = sum(1 for r in all_results if _chunk_complete(r))
+    return merged
+
+
+def _chunk_complete(result: dict) -> bool:
+    """True when a chunk's reply scores all five domains with finite numbers (bq-6945)."""
+    import math
+
+    doms = result.get("domains")
+    if not isinstance(doms, dict):
+        return False
+    for d in "NEOAC":
+        v = doms.get(d)
+        score = v.get("score") if isinstance(v, dict) else None
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+            return False
+    return True
 
 
 def analyze_values_cli(
@@ -409,7 +471,8 @@ def analyze_values_cli(
 ) -> dict:
     """Run Schwartz Values inference via CLI (claude or codex)."""
     assert_self_only(samples, "analyze_values_cli")  # bq-276: outbound boundary
-    call_fn = _call_codex if backend == "codex" else _call_claude
+    samples = redact_outbound(samples, "analyze_values_cli")  # row 467
+    call_fn = redacting_backend(_call_codex if backend == "codex" else _call_claude, "analyze_values_cli")
     chunks = _prepare_text_chunks(samples, max_chunks=3)
     chunk = chunks[0] if chunks else ""
 
@@ -522,8 +585,11 @@ def run_llm_analysis(
     # bq-276: earliest outbound boundary. The per-assessment guards below are kept
     # as well — this one gives a clear failure before any work is done, those catch
     # a caller that reaches an assessment without coming through here.
-    assert_self_only(samples, "run_llm_analysis")
+    # bq-1030: report first. The guard raises, and a refusal that says only
+    # "N non-self samples" without naming the POV is a worse error than it needs
+    # to be.
     report_nonself_rejects()
+    assert_self_only(samples, "run_llm_analysis")
     if backend == "codex":
         label = f"GPT ({model}) via codex"
         method = "llm-gpt54"
@@ -561,12 +627,17 @@ def strip_citations(text: str) -> str:
 
 
 def load_file(path: Path, source: str) -> TextSample:
-    """Load a narrative file as a single TextSample."""
+    """Load a narrative file as a single TextSample.
+
+    bq-1030: the author label is DERIVED FROM THE FILE (narrative_author), never
+    assumed. This function used to hardcode author="self", which made
+    assert_self_only() a no-op on every narrative level.
+    """
     text = strip_citations(path.read_text())
     return TextSample(
         id=path.stem,
         source=source,
-        author="self",
+        author=narrative_author(path, source),
         text=text,
     )
 
@@ -582,9 +653,11 @@ def load_file_segmented(
     the behavior of chapter-based levels.
     """
     text = strip_citations(path.read_text())
+    # bq-1030: one authorship decision per FILE, applied to every segment of it.
+    author = narrative_author(path, source)
     words = text.split()
     if len(words) <= segment_words:
-        return [TextSample(id=path.stem, source=source, author="self", text=text)]
+        return [TextSample(id=path.stem, source=source, author=author, text=text)]
 
     segments: list[TextSample] = []
     for i in range(0, len(words), segment_words):
@@ -593,7 +666,7 @@ def load_file_segmented(
             TextSample(
                 id=f"{path.stem}_seg{i // segment_words + 1:02d}",
                 source=source,
-                author="self",
+                author=author,
                 text=segment_text,
             )
         )
@@ -601,7 +674,17 @@ def load_file_segmented(
 
 
 def load_chapters(directory: Path, source: str, start: int = 1, end: int = 99) -> list[TextSample]:
-    """Load chapter files from a directory, filtering by chapter number."""
+    """Load chapter files from a directory, filtering by chapter number.
+
+    bq-1030: a missing directory used to glob to nothing and return an EMPTY
+    level with no error, so `--level v2-arc1` against an unbuilt chapter set
+    looked like a successful run of zero samples. Absent input is an error.
+    """
+    if not directory.is_dir():
+        raise FileNotFoundError(
+            f"chapter directory does not exist: {directory} "
+            f"(level source {source!r}); refusing to return an empty level"
+        )
     samples = []
     for path in sorted(directory.glob("chapter_*.md")):
         num = int(path.stem.split("_")[1])
@@ -627,6 +710,95 @@ def load_chapters(directory: Path, source: str, start: int = 1, end: int = 99) -
 # one unfiltered path is exactly how this survived.
 NONSELF_REJECTS: dict[str, int] = {}
 
+# --- narrative-file authorship (bq-1030) --------------------------------------
+# The JSONL loaders above carry a per-row `author`. Narrative files do not: the
+# loaders below stamped author="self" on EVERY file they read, so a third-party
+# POV narrative — another individual's first-person voice, the third-person
+# narrator, the dual-POV weave — passed assert_self_only() unchallenged. The
+# guard was not weak on narratives; it was blind to them.
+#
+# Authorship is therefore derived from the file's provenance: the voice-clone
+# pipeline emits stable basenames (author_first_person.md, third_person_account.md,
+# dual_pov_relationship.md, <token>_first_person.md, chapters/<pov>/chapter_NN.md)
+# and the POV is legible from that shape. The only name-bearing case resolves the
+# token from PSYCHE_SELF_NAMES — already required by corpus/academic.py and
+# corpus/sms.py — so no real name enters this public tree.
+#
+# Anything unrecognised is UNREGISTERED, never "self". Same rule as an absent
+# JSONL author: an unlabelled narrative is not evidence that it is the subject's.
+NONSELF_NARRATIVE = "<non-self-narrative>"
+UNREGISTERED_NARRATIVE = "<unregistered-narrative>"
+
+SELF_NARRATIVE_BASENAMES = {"author_first_person.md", "author_print.md"}
+NONSELF_NARRATIVE_BASENAMES = {
+    "third_person_account.md", "third_person_print.md",
+    "dual_pov_relationship.md", "dual_pov_print.md",
+}
+SELF_CHAPTER_DIRS = {"author"}
+NONSELF_CHAPTER_DIRS = {"dual", "third_person"}
+_POV_FILE_RE = re.compile(r"(?P<token>.+?)_(?:first_person|print)\.md\Z")
+
+# Narrative FILES stamped non-self, by source and label (one entry per file, not
+# per segment). Reported alongside the withheld JSONL rows so a refused level says
+# WHY before the guard raises.
+NONSELF_NARRATIVES: dict[str, int] = {}
+
+
+def _self_name_tokens() -> set[str]:
+    """On-disk filename tokens denoting the subject, from PSYCHE_SELF_NAMES.
+
+    Empty when the env var is unset — and an empty set is the correct default:
+    every <token>_first_person.md then reads as non-self and is refused, rather
+    than a missing config silently re-opening the hole this closes.
+    """
+    tokens: set[str] = set()
+    for name in os.environ.get("PSYCHE_SELF_NAMES", "").split(","):
+        name = name.strip().lower()
+        if not name:
+            continue
+        tokens.add(name.replace(" ", "_"))
+        tokens.add(name.split()[0])
+    return tokens
+
+
+def narrative_author(path: Path, source_label: str = "narrative") -> str:
+    """Authorship label for a narrative FILE, derived from its provenance.
+
+    Returns "self" only for a file the pipeline generated in the subject's own
+    voice. Fails closed: an unrecognised basename returns UNREGISTERED_NARRATIVE,
+    which assert_self_only() refuses at the outbound boundary.
+
+    Deliberately does NOT raise here. Empath and other local-only analyses of a
+    third-party narrative stay possible; it is the model backend that is closed.
+    """
+    name = path.name.lower()
+    self_tokens = _self_name_tokens()
+
+    if name.startswith("chapter_"):
+        pov_dir = path.parent.name.lower()
+        if pov_dir in SELF_CHAPTER_DIRS or pov_dir in self_tokens:
+            label = "self"
+        elif pov_dir in NONSELF_CHAPTER_DIRS:
+            label = NONSELF_NARRATIVE
+        else:
+            # A chapter dir named for someone — or for nothing we know.
+            label = UNREGISTERED_NARRATIVE
+    elif name in SELF_NARRATIVE_BASENAMES:
+        label = "self"
+    elif name in NONSELF_NARRATIVE_BASENAMES:
+        label = NONSELF_NARRATIVE
+    else:
+        m = _POV_FILE_RE.fullmatch(name)
+        if m:
+            label = "self" if m.group("token") in self_tokens else NONSELF_NARRATIVE
+        else:
+            label = UNREGISTERED_NARRATIVE
+
+    if label != "self":
+        key = f"{source_label}:{label}"
+        NONSELF_NARRATIVES[key] = NONSELF_NARRATIVES.get(key, 0) + 1
+    return label
+
 
 def _is_self_authored(d: dict, source_label: str) -> bool:
     """True only when the row is explicitly authored by the subject. Fail closed."""
@@ -640,6 +812,16 @@ def _is_self_authored(d: dict, source_label: str) -> bool:
 
 def report_nonself_rejects() -> None:
     """Print what was withheld, by source. Silence here means nothing was dropped."""
+    if NONSELF_NARRATIVES:
+        # bq-1030: narrative files are not withheld, they are stamped honestly and
+        # then refused by assert_self_only(). Say so before the guard raises, so the
+        # failure names the POV rather than only a count.
+        total_n = sum(NONSELF_NARRATIVES.values())
+        console.print(f"  [yellow]Narrative POV: {total_n} narrative file(s) are not "
+                      f"the subject's own voice; every segment of them will be "
+                      f"refused at the outbound boundary[/yellow]")
+        for key in sorted(NONSELF_NARRATIVES):
+            console.print(f"      {key}: {NONSELF_NARRATIVES[key]}")
     if not NONSELF_REJECTS:
         return
     total = sum(NONSELF_REJECTS.values())
@@ -668,6 +850,44 @@ def assert_self_only(samples: list[TextSample], where: str) -> None:
             f"reached the model boundary, by source: {by_source}. "
             "Every sample sent to an external backend must be author == 'self'."
         )
+
+
+def redact_outbound(samples: list[TextSample], where: str) -> list[TextSample]:
+    """Credential-redact samples at the outbound boundary (PLAN row 467).
+
+    The corpus levels read ingested files, the sampled corpus and raw sms_full.jsonl directly, so
+    neither `psyche ingest` nor load_samples is on their path; this boundary is the one every
+    prompt crosses. Without a redactor it raises before any call, like assert_self_only above,
+    and it reports class counts only, never a matched value.
+    """
+    counts: dict[str, int] = {}
+    samples = redact_samples(samples, counts)
+    if counts:
+        console.print(f"  Redacted before the outbound call from {where}: "
+                      + ", ".join(f"{k} x{v}" for k, v in sorted(counts.items())))
+    return samples
+
+
+def redacting_backend(call_fn, where: str):
+    """Wrap a backend so the prompt it receives is credential-redacted as sent (PLAN row 467).
+
+    redact_outbound cleans each sample, but _prepare_text_chunks re-joins a long sample with single
+    spaces, which can assemble a shape no sample carried (a context word and a key run held apart
+    by more separators than the redactor's prose rule allows). The formatted prompt is the text
+    that leaves, so it is redacted again here. The redactor loads before any call, so a missing
+    one raises first; class counts only, never a matched value.
+    """
+    redact = load_redactor()
+
+    def call(prompt: str, system: str, **kwargs) -> str:
+        counts: dict[str, int] = {}
+        prompt = redact(prompt, counts)
+        if counts:
+            console.print(f"  Redacted in the prompt sent from {where}: "
+                          + ", ".join(f"{k} x{v}" for k, v in sorted(counts.items())))
+        return call_fn(prompt, system, **kwargs)
+
+    return call
 
 
 def load_corpus_samples() -> list[TextSample]:
@@ -881,8 +1101,16 @@ def load_mixed_stratified(target_words: int = 100_000, seed: int = 42) -> list[T
     return selected
 
 
-def get_samples_for_level(level: str) -> list[TextSample]:
-    """Return the appropriate TextSample list for an analysis level."""
+def get_samples_for_level(level: str, narrative_path: Path | None = None) -> list[TextSample]:
+    """Return the appropriate TextSample list for an analysis level.
+
+    bq-6945: narrative_path, when given, replaces the one narrative file the level
+    loads (only for NARRATIVE_PATH_LEVELS); the source label is unchanged.
+    """
+    if narrative_path is not None:
+        if level not in NARRATIVE_PATH_LEVELS:
+            raise ValueError(f"--narrative-path is only supported for {sorted(NARRATIVE_PATH_LEVELS)}")
+        return load_file_segmented(narrative_path, f"narrative-{level}")
     if level == "v2-full":
         return load_file_segmented(V2_AUTHOR_FULL, "narrative-v2")
     elif level == "v2-arc1":
@@ -1235,6 +1463,9 @@ def run_level(
     slice_mode: str | None = None,
     debiased_prompt: bool = False,
     n_debiased: bool = False,
+    model: str | None = None,
+    narrative_path: Path | None = None,
+    run_tag: str | None = None,
 ) -> tuple[EmpathResult | None, dict | None]:
     """Run analysis for a single level. Returns (empath_result, llm_result_dict).
 
@@ -1244,7 +1475,18 @@ def run_level(
         shuffle: If True, randomly shuffle sample order before analysis.
         slice_mode: If set, use only a chronological slice ('first-quarter' or 'last-quarter').
         debiased_prompt: If True, append diversity instruction to system prompt.
+        model: evaluator model (bq-6945); None keeps the defaults (opus / gpt-5.4).
+        narrative_path: replaces the level's narrative file (bq-6945).
+        run_tag: suffix on the run directory (bq-6945, needs run_id). A tagged run is
+            STRICT: it refuses to overwrite an existing run file, and it saves
+            nothing if a chunk went unscored or any Claude call was answered by a
+            model other than the one requested.
     """
+    if run_tag is not None:
+        if run_id is None:
+            raise ValueError("--run-tag needs --run-id")
+        if not RUN_TAG_RE.fullmatch(run_tag):
+            raise ValueError(f"bad --run-tag {run_tag!r}")
     ctx_label = " full-context" if full_context else ""
     run_label = f" run={run_id}" if run_id is not None else ""
     mod_labels = []
@@ -1257,7 +1499,7 @@ def run_level(
     console.print(f"[bold magenta]  Level: {level}  (backend: {backend}{ctx_label}{run_label}{mod_label})[/bold magenta]")
     console.print(f"[bold magenta]{'=' * 60}[/bold magenta]")
 
-    samples = get_samples_for_level(level)
+    samples = get_samples_for_level(level, narrative_path)
 
     # Apply slice filter (before shuffle, since slicing is chronological)
     if slice_mode:
@@ -1309,6 +1551,7 @@ def run_level(
         if slice_mode: ctx_tag += f"-{slice_mode}"
         if debiased_prompt: ctx_tag += "-debiased"
         if n_debiased: ctx_tag += "-n-debiased"
+        if run_tag: ctx_tag += f"-{run_tag}"
         run_dir = RUNS_DIR / f"{level}{ctx_tag}" / backend
         run_dir.mkdir(parents=True, exist_ok=True)
         out_base = run_dir / f"run-{run_id:02d}"
@@ -1317,6 +1560,17 @@ def run_level(
 
     empath_result = None
     llm_result_dict = None
+
+    # bq-6945: a tagged run refuses before ANY write if any output it would make exists.
+    if run_tag:
+        planned = []
+        if not skip_empath:
+            planned.append(Path(f"{out_base}-empath.json"))
+        if not skip_llm:
+            planned.append(Path(f"{out_base}-{'llm-gpt54' if backend == 'codex' else 'llm-claude'}.json"))
+        existing = [str(x) for x in planned if x.exists()]
+        if existing:
+            raise FileExistsError(f"refusing to overwrite existing run file(s): {existing}")
 
     # Empath analysis
     if not skip_empath:
@@ -1332,11 +1586,12 @@ def run_level(
 
     # LLM analysis
     if not skip_llm:
+        requested_model = model
         if backend == "codex":
-            model = "gpt-5.4"
+            model = requested_model or "gpt-5.4"
             llm_suffix = "llm-gpt54"
         else:
-            model = "opus"
+            model = requested_model or "opus"
             llm_suffix = "llm-claude"
 
         max_chunks = _compute_max_chunks(level, total_words)
@@ -1345,6 +1600,9 @@ def run_level(
             llm_out_path = Path(f"{out_base}-{llm_suffix}.json")
         else:
             llm_out_path = PROFILES / f"narrative{suffix}-{llm_suffix}.json"
+        if run_tag and llm_out_path.exists():
+            raise FileExistsError(f"refusing to overwrite an existing run file: {llm_out_path}")
+        calls_before = len(CALL_PROVENANCE)
 
         llm_result_dict = run_llm_analysis(
             samples, model=model, backend=backend,
@@ -1361,6 +1619,49 @@ def run_level(
             "total_samples": len(samples),
             "total_words": total_words,
         }
+        # bq-6945: which model was asked for and which answered, and what was read.
+        calls = CALL_PROVENANCE[calls_before:]
+        resolved = sorted({m for c in calls for m in c.get("resolved_models", [])})
+        llm_result_dict["metadata"].update({
+            "requested_model": model,
+            "resolved_models": resolved if backend == "claude" else None,
+            "calls": calls if backend == "claude" else None,
+            "run_tag": run_tag,
+            # bq-6945: the sample options, so a validator can require the plan's defaults.
+            "slice_mode": slice_mode,
+            "shuffle": shuffle,
+            "debiased_prompt": debiased_prompt,
+            "n_debiased": n_debiased,
+            "narrative_path": str(narrative_path.resolve()) if narrative_path else None,
+            "narrative_sha256": (hashlib.sha256(narrative_path.read_bytes()).hexdigest()
+                                 if narrative_path else None),
+        })
+        if run_tag:
+            bf = llm_result_dict["big_five"]
+            problem = None
+            if not bf.get("chunks_total") or not (
+                    bf.get("chunks_analyzed") == bf.get("chunks_complete") == bf.get("chunks_total")):
+                problem = (f"{bf.get('chunks_analyzed')} of {bf.get('chunks_total')} chunks scored, "
+                           f"{bf.get('chunks_complete')} complete")
+            elif backend == "claude":
+                base = model.split("[", 1)[0].lower()
+                if (len(calls) != bf.get("chunks_total", 0) + 1 or not resolved
+                        or any(not c.get("resolved_models") or
+                               any(base not in r.lower() for r in c["resolved_models"])
+                               for c in calls)):
+                    problem = (f"calls answered by {resolved}, requested {model} "
+                               f"({len(calls)} calls)")
+            if problem:
+                # Keep the output, under a name no reader of run-NN files picks up.
+                rejected = Path(f"{llm_out_path}.rejected.json")
+                n = 1
+                while rejected.exists():
+                    n += 1
+                    rejected = Path(f"{llm_out_path}.rejected{n}.json")
+                llm_result_dict["metadata"]["rejected_because"] = problem
+                rejected.parent.mkdir(parents=True, exist_ok=True)
+                rejected.write_text(json.dumps(llm_result_dict, indent=2))
+                raise RuntimeError(f"strict run: {problem}; kept as {rejected.name}, run file not written")
         llm_out_path.parent.mkdir(parents=True, exist_ok=True)
         llm_out_path.write_text(json.dumps(llm_result_dict, indent=2))
         console.print(f"  Saved to {llm_out_path}")
@@ -1373,23 +1674,23 @@ def _validate_paths_for_levels(levels: list[str]) -> bool:
     required_paths: list[tuple[Path, str]] = []
     for lvl in levels:
         if lvl in ("v2-full", "v2-arc1", "v2-arc2", "combined", "arc1-subject"):
-            required_paths.append((V2_AUTHOR_FULL, "v2 author_first_person.md"))
+            required_paths.append((V2_AUTHOR_FULL, f"v2 {SELF_NARRATIVE}"))
             required_paths.append((V2_CHAPTERS_DIR, "v2 chapters/<subject>"))
         if lvl in ("subject", "combined", "arc1-subject"):
-            required_paths.append((SUBJECT_AUTHOR_FULL, "subject author_first_person.md"))
+            required_paths.append((SUBJECT_AUTHOR_FULL, f"subject-dir {SELF_NARRATIVE}"))
             required_paths.append((SUBJECT_CHAPTERS_DIR, "subject chapters/<subject>"))
         if lvl == "subject-1m":
-            required_paths.append((SUBJECT_1M_AUTHOR, "1m subject author_first_person.md"))
+            required_paths.append((SUBJECT_1M_AUTHOR, f"1m subject-dir {SELF_NARRATIVE}"))
         if lvl == "v2-1m":
-            required_paths.append((V2_1M_AUTHOR, "1m subject author_first_person.md"))
+            required_paths.append((V2_1M_AUTHOR, f"1m subject-dir {SELF_NARRATIVE}"))
         if lvl == "subject-filtered":
-            required_paths.append((SUBJECT_FILTERED_AUTHOR, "1m subject-filtered author_first_person.md"))
+            required_paths.append((SUBJECT_FILTERED_AUTHOR, f"1m subject-filtered {SELF_NARRATIVE}"))
         if lvl == "subject-long":
-            required_paths.append((SUBJECT_LONG_AUTHOR, "1m subject-long author_first_person.md"))
+            required_paths.append((SUBJECT_LONG_AUTHOR, f"1m subject-long {SELF_NARRATIVE}"))
         if lvl == "subject-gpt-gen":
-            required_paths.append((SUBJECT_GPT_AUTHOR, "gpt-generation author_first_person.md"))
+            required_paths.append((SUBJECT_GPT_AUTHOR, f"gpt-generation {SELF_NARRATIVE}"))
         if lvl == "subject-r4":
-            required_paths.append((SUBJECT_R4_AUTHOR, "r4-second-generation author_first_person.md"))
+            required_paths.append((SUBJECT_R4_AUTHOR, f"r4-second-generation {SELF_NARRATIVE}"))
         if lvl == "v2-subject":
             required_paths.append((NARRATIVES / "v2" / f"{SUBJECT_DIR}_first_person.md", "v2 subject_first_person.md"))
         if lvl == "v2-third-person":
@@ -1446,7 +1747,21 @@ def main():
                         help="Append diversity instruction to system prompt for full-context evaluation")
     parser.add_argument("--n-debiased", action="store_true",
                         help="Append N-targeted debiasing prompt (discount narrative genre anxiety/vulnerability inflation)")
+    parser.add_argument("--model", default=None,
+                        help="Evaluator model id (default: opus for claude, gpt-5.4 for codex)")
+    parser.add_argument("--narrative-path", type=Path, default=None,
+                        help=f"Replace the narrative file a level loads ({sorted(NARRATIVE_PATH_LEVELS)} only)")
+    parser.add_argument("--run-tag", default=None,
+                        help="Suffix on the run directory (needs --run-id); a tagged run is strict")
     args = parser.parse_args()
+
+    if args.narrative_path is not None:
+        if args.level not in NARRATIVE_PATH_LEVELS:
+            parser.error(f"--narrative-path needs --level in {sorted(NARRATIVE_PATH_LEVELS)}")
+        if not args.narrative_path.is_file():
+            parser.error(f"--narrative-path not found: {args.narrative_path}")
+    if args.run_tag is not None and (args.run_id is None or not RUN_TAG_RE.fullmatch(args.run_tag)):
+        parser.error("--run-tag needs --run-id and [A-Za-z0-9][A-Za-z0-9._-]*")
 
     if not args.all and not args.level and not args.compare_only:
         parser.print_help()
@@ -1454,7 +1769,8 @@ def main():
 
     # Validate paths (only check what's needed for selected levels)
     levels_to_check = LEVELS if args.all else ([args.level] if args.level else LEVELS)
-    if not _validate_paths_for_levels(levels_to_check):
+    # bq-6945: with --narrative-path the level reads that file (checked above), not its default.
+    if args.narrative_path is None and not _validate_paths_for_levels(levels_to_check):
         sys.exit(1)
 
     # Load original results
@@ -1491,6 +1807,9 @@ def main():
                 slice_mode=args.slice,
                 debiased_prompt=args.debiased_prompt,
                 n_debiased=args.n_debiased,
+                model=args.model,
+                narrative_path=args.narrative_path,
+                run_tag=args.run_tag,
             )
             if empath_r:
                 empath_results[level] = empath_r

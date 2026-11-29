@@ -14,6 +14,40 @@ further calls once retries are exhausted. Cap events go to
 checkpoint at `checkpoint_<phase>.json`. 19 tests in
 `tests/test_cap_burn.py` exercise the protective behaviors.
 
+## B1 three-pass remediation — REGISTERED 2026-08-21, unscheduled (P1)
+
+Added by the `psycheval-asks` leg (Polaris gen-45) after a structural review of the B1 post
+observed that the post calls this work "the cheapest unclaimed rigor available to this program"
+and "not optional", and that it appeared in **no plan document** — not `PLAN.md`, not this file,
+not `docs/prereg_B2.md`, not `B2-PICKUP-STATE.md`. Verified absent by grep before writing this.
+It lived only in the review reports about the post, which is not a place work gets done from.
+
+The B1 headline (raw decisive recovery 0.636; registered marginal 0.753) is computed over
+decisive cells selected on a *verdict* — the pairs the legacy judge got wrong — not on a measured
+pole. Selection on a noisy outcome rebounds on re-measurement, so an unknown share of the lift
+above chance is regression to the mean rather than the repair working. The 2026-08-05 exclusion
+sensitivity prices the *contamination* (19 exposed selections; keyed refit 0.760, whole-pair
+0.756, all six tests still rejecting) but not the *selection*. Three passes, in this order,
+because using one clean rerun both to define the cells and to score recovery on them would
+recreate the outcome-conditioned selection it exists to control:
+
+1. **Rebuild decisive membership from clean legacy verdicts.** 11 of the 59 primary-cell
+   selections rest on pre-2026-06-10 Opus verdicts that predate the context-isolation fix
+   (exposure list: `data/phaseB1/exposed_selection_pairs.txt`). Redefine the frozen set from
+   post-fix verdicts only and re-freeze under a new hash.
+2. **Measure the rebound baseline.** Run an independent legacy-judge replicate on the same
+   frozen cells. The measured value — not 0.50 — is the baseline 0.636 should be read against.
+   The legacy judge's own average on this contrast is 0.565 across scope, which is a rough
+   stand-in and not a ceiling.
+3. **Compare the two prompt packages concurrently.** Legacy vs target-conditioned, randomized,
+   on the same frozen pairs. This is the only pass that can say how much of the gap was the
+   question, which is the quantity the post says it cannot supply.
+
+Scope note: this runs on a **frozen** corpus and is smaller than B2's remaining work (which needs
+~92 Opus cross-primary calls for the no-peek gate, plus 960 unlaunched H6 control calls and an
+unbuilt confirmatory analyzer). It is also the only one of the two that settles a claim the
+published post makes.
+
 ## Active runbooks (read these first if returning from a session boundary)
 
 - **`docs/v0_2_plan_extended_2026-05-05.md`** — the canonical v0.2 plan as of 2026-05-05. Locks 7 decisions (D1–D7), maps phases, sequencing, cost estimates, and risk register. Supersedes the older codex-only `docs/v0.2_plan.md` (kept for archival).

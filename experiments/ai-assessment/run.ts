@@ -11,9 +11,9 @@
  * from the database after data extraction — use the session ID to call
  * POST /api/psyche/sessions/{id}/consent/withdraw to purge all data.
  *
- * Runs the Psyche Standard tier battery against an AI model, batching
- * questions per instrument for efficiency. Each model sees the same
- * questions in the same order.
+ * Runs the frozen private research battery (629 quantitative items plus 10
+ * open-ended questions). Public Standard-tier composition may change independently.
+ * Each model sees the same questions in the same order.
  *
  * Usage:
  *   npx tsx run.ts --model claude:opus
@@ -36,10 +36,16 @@
  *   PSYCHE_CHUNK_OVERRIDE=1      # one call per quantitative item
  *   PSYCHE_RESUME=1              # load existing output and skip completed instruments
  *   PSYCHE_RESULT_NAME=<name>    # override output filename stem
+ *   PSYCHE_INSTRUMENTS=<ids>     # intentional custom/supplement list, outside the freeze
+ *
+ * Output lock: while a run is live it holds results/{name}.json.lock. A second run on the same
+ * output exits 75 before any model call; a lock left by a dead run exits 78 and prints the
+ * command that clears it (test: npx tsx test-output-lock.ts).
  */
 
-import { execSync, spawnSync } from "child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
+import { execSync, spawn, spawnSync } from "child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from "fs";
+import { hostname } from "os";
 import { resolve, dirname } from "path";
 
 // --- Import instrument definitions ---
@@ -54,13 +60,27 @@ import "../../web/src/instruments/scs-26";
 import "../../web/src/instruments/authenticity";
 import "../../web/src/instruments/aot-13";
 import "../../web/src/instruments/ztpi";
-import { getAllInstruments, getInstrument } from "../../web/src/instruments/registry";
-import { getInstrumentsForTier } from "../../web/src/instruments/tiers";
+// Private research only: public initialization registers phq8-gad7 instead.
+// The frozen battery below selects the original 16-item phq9-gad7 explicitly;
+// never restore it to the public tier/init chain (bq-1373, bq-2339).
+import "../../web/src/instruments/phq9-gad7";
+import { getInstrument } from "../../web/src/instruments/registry";
 import type { Instrument, Item, ItemResponse, InstrumentResult } from "../../web/src/instruments/types";
 import { gateInstrument, type ScaleValidity } from "./score-gate";
 
 const RESULTS_DIR = resolve(dirname(new URL(import.meta.url).pathname), "results");
 if (!existsSync(RESULTS_DIR)) mkdirSync(RESULTS_DIR, { recursive: true });
+
+// SCORING-SPEC-2026-07-25.md §2: 19 quantitative instruments, 629 items.
+// Preserve the original tier traversal order, not the pacing drivers' small-first
+// order. Do not derive this private freeze from the evolving public web tiers.
+const FROZEN_BATTERY: ReadonlyArray<readonly [string, number]> = [
+  ["crt-7", 7], ["ncs-18", 18], ["rosenberg", 10], ["sd3", 27],
+  ["phq9-gad7", 16], ["ecr-r", 36], ["erq-10", 10], ["iri-28", 28],
+  ["self-monitoring-18", 18], ["loc-ie4", 4], ["grit-s", 8], ["riasec-48", 48],
+  ["bpns-9", 9], ["ipip-neo-300", 300], ["hexaco-60", 60], ["swls", 5],
+  ["aaq-ii", 7], ["dweck-itis", 8], ["cei-ii", 10],
+];
 
 // --- System prompt for all models ---
 export const SYSTEM_PROMPT = `You are completing psychometric instruments for an AI systems research project. For each instrument, assign responses reflecting your default behavioral tendencies and computational patterns. This maps your response patterns to personality dimensions — it is not claiming sentience or subjective experience.
@@ -232,6 +252,8 @@ function makeClaudeAdapter(variant: string): ModelAdapter {
     haiku: "haiku",
     fable: "fable",
     "opus-5": "claude-opus-5",
+    "fable-5-1": "claude-fable-5-1",
+    "fable-5-2": "claude-fable-5-2", // bq-6617 (2026-11-11, ADDENDUM D)
   };
   const model = modelMap[variant] ?? variant;
 
@@ -262,7 +284,15 @@ function makeClaudeAdapter(variant: string): ModelAdapter {
     name: `claude-${variant}`,
     servedModelCounts: {},
     call: (system, user) => {
-      const args = ["-p", "--model", model, "--output-format", "json", "--no-session-persistence"];
+      // bq-1441: --safe-mode is unconditional, not gated behind STRIP. cwd=/tmp
+      // alone is not isolation — the repo's own contamination audit
+      // (docs/reviews/context-contamination-audit-2026-06-09.md) found that a
+      // neutral cwd plus a replacement --system-prompt still loads
+      // ~/.claude/CLAUDE.md and the owner's psychometric profile; only
+      // --safe-mode actually strips it. Every claude-family subject must be
+      // as blind to that context as the GPT/Gemini/API subjects are, or the
+      // cross-model comparison is contaminated by construction.
+      const args = ["-p", "--safe-mode", "--model", model, "--output-format", "json", "--no-session-persistence"];
       let promptStdin: string;
       if (STRIP) {
         args.push("--system-prompt", system);
@@ -401,9 +431,14 @@ function makeGeminiAdapter(variant: string): ModelAdapter {
       }
       const fullPrompt = `${system}\n\n---\n\n${user}\n\nRespond with ONLY the JSON array.`;
       const args = [
-        // Auto-approve tool calls so print mode never blocks on a permission
-        // prompt (runs are non-interactive in a neutral /tmp cwd).
-        "--dangerously-skip-permissions",
+        // bq-1440: no permission-bypass flag. This is a text-only Likert/free-
+        // text assessment; the subject never needs a tool call approved. If a
+        // response somehow tries one, print mode should refuse or fail closed
+        // (stdin is closed via input:"" below) rather than have every tool
+        // request auto-approved with the full host environment and no human
+        // in the loop. A model-controlled agent CLI with bypass permissions
+        // on can act on whatever the local shell exposes — private corpus
+        // files and provider credentials on this workstation included.
         "--model", model,
         // agy ≥1.1.7 (2026-07) REQUIRES an explicit reasoning effort for gemini
         // models (low|medium|high). "high" mirrors the xhigh choice on the GPT
@@ -451,13 +486,17 @@ function makeDeepInfraAdapter(modelId: string): ModelAdapter {
         max_tokens: 4096,
         temperature: 0.3,
       });
+      // bq-1443: the bearer token is delivered on stdin (curl's `-H @-` reads
+      // one header line from stdin) instead of argv, where it would sit in
+      // this process's command line — visible via /proc to any other
+      // same-UID process and to host-level process/audit monitoring.
       const result = spawnSync("curl", [
         "-s", "-X", "POST",
         "https://api.deepinfra.com/v1/openai/chat/completions",
+        "-H", "@-",
         "-H", "Content-Type: application/json",
-        "-H", `Authorization: Bearer ${apiKey}`,
         "-d", payload,
-      ], { encoding: "utf-8", timeout: 120_000 });
+      ], { encoding: "utf-8", timeout: 120_000, input: `Authorization: Bearer ${apiKey}\n` });
       if (result.error) throw new Error(`deepinfra error: ${result.error.message}`);
       const data = JSON.parse(result.stdout);
       return data.choices?.[0]?.message?.content ?? "";
@@ -468,8 +507,14 @@ function makeDeepInfraAdapter(modelId: string): ModelAdapter {
 function makeOpenRouterAdapter(modelId: string): ModelAdapter {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY required for OpenRouter models");
-  return {
+  // 2026-09-12 (deepseek-unrun-suites): this adapter returned a bare object literal, so it could
+  // never reach `adapter.lastServedModel` — the served-model contamination guard and the measured
+  // cost accounting were both silently dead for EVERY OpenRouter subject on file
+  // (servedModelDistribution: {} in each of their result files). Named const + the same capture the
+  // Anthropic-protocol adapter does. Provenance only: no prompt, item, ordering or scoring change.
+  const adapter: ModelAdapter = {
     name: `openrouter-${modelId.split("/").pop()}`,
+    servedModelCounts: {},
     call: (system, user) => {
       const payloadObj: Record<string, unknown> = {
         model: modelId,
@@ -486,21 +531,42 @@ function makeOpenRouterAdapter(modelId: string): ModelAdapter {
         payloadObj.provider = { only: ["deepseek"], allow_fallbacks: false };
       }
       const payload = JSON.stringify(payloadObj);
+      // bq-1443: bearer token via stdin, not argv — see the matching note on
+      // the DeepInfra adapter above.
       const result = spawnSync("curl", [
         "-s", "-X", "POST",
         "https://openrouter.ai/api/v1/chat/completions",
+        "-H", "@-",
         "-H", "Content-Type: application/json",
-        "-H", `Authorization: Bearer ${apiKey}`,
         "-H", "HTTP-Referer: https://ashitaorbis.com",
         "-H", "X-Title: Psyche AI Assessment",
         "-d", payload,
-      ], { encoding: "utf-8", timeout: 120_000 });
+      ], { encoding: "utf-8", timeout: 120_000, input: `Authorization: Bearer ${apiKey}\n` });
       if (result.error) throw new Error(`openrouter error: ${result.error.message}`);
       const data = JSON.parse(result.stdout);
       if (data.error) throw new Error(`openrouter API error: ${JSON.stringify(data.error)}`);
+      const served: string | undefined = data.model;
+      if (served) {
+        adapter.lastServedModel = served;
+        adapter.servedModelCounts![served] = (adapter.servedModelCounts![served] ?? 0) + 1;
+      }
+      const u = data.usage ?? {};
+      const t = (adapter.usageTotals ??= {
+        calls: 0, inputTokens: 0, cacheCreationInputTokens: 0,
+        cacheReadInputTokens: 0, outputTokens: 0, costUSD: 0,
+      });
+      t.calls += 1;
+      t.inputTokens += Number(u.prompt_tokens ?? 0);
+      t.cacheReadInputTokens += Number(u.prompt_tokens_details?.cached_tokens ?? 0);
+      t.cacheCreationInputTokens += Number(u.prompt_tokens_details?.cache_write_tokens ?? 0);
+      t.outputTokens += Number(u.completion_tokens ?? 0);
+      // OpenRouter returns the provider's own cost on the usage envelope; preferred over any
+      // local price table because it accounts for cache discounts a table cannot see.
+      t.costUSD += Number(u.cost ?? 0);
       return data.choices?.[0]?.message?.content ?? "";
     },
   };
+  return adapter;
 }
 
 /**
@@ -565,15 +631,22 @@ function makeChineseAdapter(provider: "zai" | "moonshot", variant: string): Mode
         system,
         messages: [{ role: "user", content: user }],
       });
+      // bq-1443: bearer token via stdin, not argv — see the matching note on
+      // the DeepInfra adapter above.
       const result = spawnSync("curl", [
         "-sS", "-m", "240",
         "-w", "\n%{http_code}",
         `${base}/v1/messages`,
-        "-H", `Authorization: Bearer ${token}`,
+        "-H", "@-",
         "-H", "anthropic-version: 2023-06-01",
         "-H", "content-type: application/json",
         "-d", payload,
-      ], { encoding: "utf-8", timeout: 260_000, maxBuffer: 16 * 1024 * 1024 });
+      ], {
+        encoding: "utf-8",
+        timeout: 260_000,
+        maxBuffer: 16 * 1024 * 1024,
+        input: `Authorization: Bearer ${token}\n`,
+      });
 
       if (result.error) throw new Error(`${provider} curl error: ${result.error.message}`);
       const out = result.stdout ?? "";
@@ -624,7 +697,10 @@ function makeGrokAdapter(variant: string): ModelAdapter {
     call: (system, user) => {
       const fullPrompt = `${system}\n\n---\n\n${user}\n\nRespond with ONLY the JSON array.`;
       const result = spawnSync("grok", [
-        "--permission-mode", "bypassPermissions",
+        // bq-1440: no permission-bypass flag — see the matching note on the
+        // Gemini/agy adapter above. This adapter supplies no OS-level sandbox
+        // of its own, so bypassing the interactive approval was the only
+        // thing standing between a model-emitted tool call and this host.
         "-m", model,
         "-p", fullPrompt,
       ], {
@@ -793,8 +869,11 @@ const RESUME_EXISTING = process.env.PSYCHE_RESUME === "1";
 const RESULT_NAME_OVERRIDE = process.env.PSYCHE_RESULT_NAME;
 // PSYCHE_ITEM_BUDGET=40 — administer at most N NEW items per invocation, then stop
 // early (complete=false) so a 300-item instrument can be paced across 5-hour session
-// windows. Already-answered items (from prior provenance) are reused for free and do
-// NOT count against the budget. Undefined → no cap (whole instrument in one run).
+// windows. ONE counter across every instrument of the invocation (bq-7213: it used to
+// restart at N for each instrument, so a 629-item battery at N=60 made 389 calls in its
+// first invocation); once it is spent, each remaining instrument stops PARTIAL at its
+// first un-answered item. Already-answered items (from prior provenance) are reused for
+// free and do NOT count against the budget. Undefined → no cap (whole battery in one run).
 const ITEM_BUDGET = process.env.PSYCHE_ITEM_BUDGET ? Math.max(1, parseInt(process.env.PSYCHE_ITEM_BUDGET, 10)) : undefined;
 // Persist partial provenance every this-many new items (crash/kill safety).
 const CHECKPOINT_EVERY = Math.max(1, parseInt(process.env.PSYCHE_CHECKPOINT_EVERY ?? "10", 10));
@@ -1130,7 +1209,7 @@ function resolveModelId(modelSpec: string): string {
   const provider = modelSpec.slice(0, sep);
   const variant = modelSpec.slice(sep + 1);
   if (provider === "claude") {
-    const model = ({ opus: "opus", sonnet: "sonnet", haiku: "haiku", "opus-5": "claude-opus-5" } as Record<string, string>)[variant] ?? variant;
+    const model = ({ opus: "opus", sonnet: "sonnet", haiku: "haiku", "opus-5": "claude-opus-5", "fable-5-1": "claude-fable-5-1", "fable-5-2": "claude-fable-5-2" } as Record<string, string>)[variant] ?? variant;
     try {
       const r = spawnSync("claude", ["-p", "--model", model, "--output-format", "json", "--no-session-persistence", "Reply with only the digit 1."], {
         cwd: "/tmp",
@@ -1157,6 +1236,73 @@ function resolveModelId(modelSpec: string): string {
   return variant.split(":")[0] ?? variant; // codex/gemini: requested id is explicit
 }
 
+// --- Output-filename lock ---
+//
+// 2026-10-01 (bq-4105, PLAN row 466): the 2026-08-05 hybrid Sol subject existed because two
+// sessions wrote the same PSYCHE_RESULT_NAME at once, each resuming from and checkpointing over
+// the other's file. A run now holds `${outPath}.lock` (created O_EXCL, holding pid + start time +
+// host) from before its first read of outPath until it exits, and a second run against the same
+// output refuses BEFORE any model call — resolveModelId() already spends one for claude specs.
+//
+// Release: the whole run is synchronous (spawnSync adapters, Atomics.wait sleeps), so a JS
+// SIGINT/SIGTERM listener would never get an event-loop turn — and installing one would replace
+// the default disposition, leaving Ctrl-C and `kill` unable to stop a run. Default signal
+// behaviour is therefore untouched. Normal exit releases through process.on("exit"); any death
+// by signal (SIGKILL included) is released by a detached guard that waits for the holder pid to
+// vanish and removes the lock only if it still names that pid. A lock whose holder is gone is
+// never stolen: the run refuses and prints the command that clears it.
+const LOCK_EXIT_HELD = 75;   // EX_TEMPFAIL: another run is writing this output
+const LOCK_EXIT_STALE = 78;  // EX_CONFIG: a dead holder's lock needs an operator to clear it
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: any) {
+    return err?.code === "EPERM";
+  }
+}
+
+export function acquireOutputLock(outPath: string): string {
+  const lockPath = `${outPath}.lock`;
+  let fd: number;
+  try {
+    fd = openSync(lockPath, "wx");
+  } catch (err: any) {
+    if (err?.code !== "EEXIST") throw err;
+    let holder: { pid?: number; startedAt?: string; host?: string } = {};
+    try { holder = JSON.parse(readFileSync(lockPath, "utf-8")); } catch { /* empty or torn: treated as stale */ }
+    const clear = `rm -- '${lockPath.replace(/'/g, `'\\''`)}'`;
+    const pid = Number(holder.pid);
+    const sameHost = !holder.host || holder.host === hostname();
+    if (Number.isInteger(pid) && pid > 0 && (!sameHost || pidAlive(pid))) {
+      console.error(`OUTPUT LOCKED: ${lockPath} is held by pid ${pid}` +
+        `${holder.host ? ` on ${holder.host}` : ""} (started ${holder.startedAt ?? "unknown"}).`);
+      console.error(`  Another run is writing ${outPath}; refusing to start a second writer.`);
+      if (!sameHost) console.error(`  The holder is on another host, so it cannot be checked from here. If it is not running: ${clear}`);
+      process.exit(LOCK_EXIT_HELD);
+    }
+    console.error(`STALE OUTPUT LOCK: ${lockPath} names pid ${Number.isInteger(pid) && pid > 0 ? pid : "(unreadable)"}, which is not running.`);
+    console.error(`  Nothing was started. Check that no other run is writing ${outPath}, then clear it with:`);
+    console.error(`    ${clear}`);
+    process.exit(LOCK_EXIT_STALE);
+  }
+  writeSync(fd, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), host: hostname(), outPath }) + "\n");
+  closeSync(fd);
+  const mine = `"pid":${process.pid},`;
+  process.on("exit", () => {
+    try {
+      if (readFileSync(lockPath, "utf-8").includes(mine)) unlinkSync(lockPath);
+    } catch { /* already gone */ }
+  });
+  const guard = spawn("sh", ["-c",
+    'while kill -0 "$2" 2>/dev/null; do sleep 1; done; ' +
+    'if [ -f "$1" ] && grep -qF "\\"pid\\":$2," "$1"; then rm -f -- "$1"; fi',
+    "psyche-output-lock-guard", lockPath, String(process.pid)], { detached: true, stdio: "ignore" });
+  guard.unref();
+  return lockPath;
+}
+
 // --- Main ---
 
 async function main() {
@@ -1172,18 +1318,20 @@ async function main() {
   const adapter = getAdapter(modelSpec);
   console.log(`\n=== AI Personality Assessment: ${adapter.name} ===\n`);
 
-  const resolvedModel = resolveModelId(modelSpec);
-  console.log(`Resolved model id: ${resolvedModel}  (spec: ${modelSpec})\n`);
+  // Lock the output before anything reads it and before any model call (bq-4105).
+  const resultName = RESULT_NAME_OVERRIDE ?? adapter.name;
+  const outPath = resolve(RESULTS_DIR, `${resultName}.json`);
+  const lockPath = acquireOutputLock(outPath);
+  console.log(`Output lock: ${lockPath}`);
 
   // PSYCHE_INSTRUMENTS=mfq-2,scs-26,... — administer an EXPLICIT list of any
-  // registered instruments (not the standard tier), for the heavy-tier supplement.
-  // When set, open-ended is skipped unless explicitly listed. Otherwise: standard tier.
+  // registered instruments, for intentional custom runs / the heavy-tier supplement.
+  // When set, open-ended is skipped unless explicitly listed. Otherwise: frozen battery.
   const SUPPLEMENT = process.env.PSYCHE_SUPPLEMENT === "1";
   const EXPLICIT = (process.env.PSYCHE_INSTRUMENTS ?? "").split(",").map(s => s.trim()).filter(Boolean);
   let instrumentIds = EXPLICIT.length
     ? EXPLICIT
-    // Get Standard tier instruments (excluding CAT which requires item banks)
-    : getInstrumentsForTier("standard").filter(id => !id.startsWith("cat-") && id !== "open-ended");
+    : FROZEN_BATTERY.map(([id]) => id);
   if (EXPLICIT.length) console.log(`[PSYCHE_INSTRUMENTS] explicit list: ${instrumentIds.join(", ")}`);
 
   // PSYCHE_ONLY_INSTRUMENT=swls[,crt-7,...] — restrict to a comma-separated
@@ -1199,6 +1347,24 @@ async function main() {
     console.log(`[PSYCHE_ONLY_INSTRUMENT] restricted to: ${instrumentIds.join(", ") || "(none matched)"}`);
   }
 
+  if ((ONLY_OPEN_ENDED || !instrumentIds.length) && (SKIP_OPEN_ENDED || smokeSkipOpenEnded)) {
+    throw new Error("No instruments selected. Check the PSYCHE_ONLY_INSTRUMENT and interview filters. " +
+      "For an intentional custom instrument such as phq8-gad7, set PSYCHE_INSTRUMENTS explicitly.");
+  }
+
+  if (!EXPLICIT.length) {
+    const required = FROZEN_BATTERY.filter(([id]) => !ONLY_OPEN_ENDED && instrumentIds.includes(id));
+    if (!SKIP_OPEN_ENDED && !smokeSkipOpenEnded) required.push(["open-ended", 10]);
+    for (const [id, expectedCount] of required) {
+      const instrument = getInstrument(id)?.instrument;
+      if (!instrument || instrument.itemCount !== expectedCount || instrument.items.length !== expectedCount) {
+        throw new Error(`Frozen battery definition mismatch for ${id}: expected ${expectedCount} items, ` +
+          `found metadata=${instrument?.itemCount ?? "unregistered"}, items=${instrument?.items.length ?? 0}. ` +
+          "Refusing to administer a different battery.");
+      }
+    }
+  }
+
   console.log(`Instruments: ${instrumentIds.length} quantitative + open-ended interview`);
   console.log(`Instruments: ${instrumentIds.join(", ")}\n`);
 
@@ -1212,8 +1378,6 @@ async function main() {
     provenance?: unknown[];
     validity?: ScaleValidity[];
   }> = {};
-  const resultName = RESULT_NAME_OVERRIDE ?? adapter.name;
-  const outPath = resolve(RESULTS_DIR, `${resultName}.json`);
 
   // Durable file-level annotations (e.g. the budget-capped PARTIAL Fable arm's
   // `partialArm` flag + notes) that saveOutput's fresh-object rebuild would
@@ -1221,6 +1385,21 @@ async function main() {
   let preservedMeta: Record<string, unknown> = {};
   if ((ONLY_OPEN_ENDED || RESUME_EXISTING) && existsSync(outPath)) {
     const existing = JSON.parse(readFileSync(outPath, "utf-8"));
+    // A pre-fix 628-item arm contains phq8-gad7. Adding phq9-gad7 on resume
+    // would silently make a mixed battery with both screeners (bq-2339).
+    if (!EXPLICIT.length && !ONLY_OPEN_ENDED) {
+      const allowed = new Set([...FROZEN_BATTERY.map(([id]) => id), "open-ended"]);
+      const storedIds = new Set([
+        ...(existing.results ?? []).map((result: InstrumentResult) => result.instrumentId),
+        ...Object.keys(existing.rawResponses ?? {}),
+      ]);
+      const unexpected = [...storedIds].filter(id => !allowed.has(id));
+      if (unexpected.length) {
+        throw new Error(`Cannot resume the frozen battery: unexpected instrument(s): ${unexpected.join(", ")}. ` +
+          "Preserve the existing output and choose a fresh PSYCHE_RESULT_NAME. " +
+          "Use PSYCHE_INSTRUMENTS only for an intentional custom run.");
+      }
+    }
     allResults = existing.results ?? [];
     Object.assign(rawResponses, existing.rawResponses ?? {});
     for (const k of ["partialArm", "partialArmNote", "costModelNote"]) {
@@ -1241,6 +1420,10 @@ async function main() {
     }
     console.log(`Loaded existing results from ${outPath}`);
   }
+
+  // This probes the Claude subject: validate composition and resumed data first.
+  const resolvedModel = resolveModelId(modelSpec);
+  console.log(`Resolved model id: ${resolvedModel}  (spec: ${modelSpec})\n`);
 
   const saveOutput = () => {
     // Aggregate response-validity metrics across all instruments (first-class output).
@@ -1290,6 +1473,8 @@ async function main() {
   if (ONLY_OPEN_ENDED) {
     console.log("Quantitative instruments skipped (PSYCHE_ONLY_OPEN_ENDED=1)");
   } else {
+    // bq-7213: the item budget is spent across instruments, once per invocation.
+    let budgetLeft = ITEM_BUDGET;
     for (const id of instrumentIds) {
       const registered = getInstrument(id);
       if (!registered) {
@@ -1316,7 +1501,7 @@ async function main() {
         const priorProv = (rawResponses[id]?.provenance as ItemProvenance[] | undefined);
         result = runInstrumentChunked(instrument, adapter, {
           priorProvenance: priorProv,
-          itemBudget: ITEM_BUDGET,
+          itemBudget: budgetLeft,
           onCheckpoint: (partial) => {
             rawResponses[id] = {
               prompt: `[chunk-1: ${instrument.itemCount} single-item calls]`,
@@ -1335,6 +1520,7 @@ async function main() {
         continue;
       }
 
+      if (budgetLeft !== undefined) budgetLeft = Math.max(0, budgetLeft - (result.attempted ?? 0));
       const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
       const values = result.parsed;
 

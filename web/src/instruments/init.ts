@@ -1,4 +1,6 @@
-// Register ALL instruments via tier chain + Heavy-only additions.
+// Register every instrument shipped by the PUBLIC app via the tier chain and
+// public Heavy-only additions. Private-only instruments stay out of this import
+// graph so their IDs and item text cannot enter the production bundle.
 // Lite and Standard instruments are registered by init-standard.ts (which chains init-lite.ts).
 // Add new Heavy-only instruments below.
 
@@ -12,11 +14,8 @@ import "./grit-o";               // Heavy Grit (replaces grit-s)
 import "./bpns-21";              // Heavy Needs (replaces bpns-9)
 import "./levenson-ipc-24";      // Heavy LOC (replaces loc-ie4)
 import "./snyder-sm-25";         // Heavy Self-Monitoring (replaces self-monitoring-18)
-import "./phq9-gad7";            // Heavy/private ONLY: the full PHQ-9, including item 9.
-                                 // Public tiers register phq8-gad7 instead (init-lite.ts), so
-                                 // item 9's text never reaches a public bundle.
-
-// Heavy-only: CAT adaptive instruments
+// Registered for backup/import compatibility, but not selectable until their
+// calibrated banks pass validation (see tiers.ts).
 import "./cat-big5";
 import "./cat-hexaco";
 

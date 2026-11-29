@@ -30,19 +30,37 @@ cd analysis && uv run psyche report         # Generate narrative
 
 ## Model Versioning — psycheeval runs (IMPORTANT)
 
-The `opus` CLI alias is **rolling**: as of 2026-06 it resolves to **Opus 4.8**, but the
-v0.3 eval corpus (and every prior `psycheeval` run) was generated on **Opus 4.7**.
-Continuing runs through the alias silently mixes two model versions in one dataset.
+The `opus` CLI alias is **rolling**: it resolved to Opus 4.7 in 2026-04, 4.8 in 2026-06 and
+**`claude-opus-5` on 2026-09-11** (probed: `claude -p --output-format json`, `modelUsage`).
+The v0.3 eval corpus (and every prior `psycheeval` run) was generated on **Opus 4.7**.
+The synthetic safety panel (`benchmark/synthetic/`, 2026-03-19) is **unattributed** — its
+`summary.md` judge headings were hard-coded labels, not a record of what served the call,
+and its own `provenance` block sets `retroactive_attribution_permitted: false`. Its re-runs
+pin **Opus 4.6**, the generation the attributed 2026-07-31 sibling run actually recorded
+(`benchmark/judge_results_luna.json`), so the series from here forward is attributed.
+Continuing runs through the alias silently mixes model versions in one dataset.
 
-- **Pin Opus 4.7 explicitly for all eval calls** — use the full id `claude-opus-4-7`
-  (verified still available 2026-06-16), never the bare `opus` alias.
+- **Pin the full id the corpus you are extending was built on** — never the bare `opus`
+  alias. psycheeval v0.3: `claude-opus-4-7`. Synthetic safety panel: `claude-opus-4-6`
+  (`benchmark/run_synthetic.py` → `judge_with_opus_46`, bq-310). `claude-opus-4-6`,
+  `-4-7` and `-4-8` were all verified still served on 2026-09-11.
   - Interactive: `claude --model claude-opus-4-7`
   - Headless run: `claude -p --model claude-opus-4-7`
-- **Harness:** `src/psycheeval/llm.py` → `MODELS["opus"].resolved_id` is still `"opus"`
-  (so it calls `claude -p --model opus` → 4.8). Pin it to `"claude-opus-4-7"` before
-  resuming the v0.3 judge/author runs, so new outputs match the existing corpus.
-- Driving this orchestrator session on 4.8 (1M ctx) is fine — only the **eval `claude -p`
-  calls** must stay on 4.7.
+- **Harness:** `psycheeval/src/psycheeval/llm.py` → `MODELS["opus"]` is already PINNED
+  (2026-06-16): `cli_model="claude-opus-4-7"` is what `claude -p --model` receives, while
+  the record label `resolved_id="opus"` stays stable for dedup. The pin is `cli_model`;
+  do not "fix" the label.
+- Driving this orchestrator session on the current generation is fine — only the **eval
+  `claude -p` calls** must stay on the corpus's pinned id.
+- **Provenance:** `benchmark/run_eval.py` reads the served id back from the `claude -p`
+  JSON envelope (`resolve_billed_model`). Since Claude Code 2.1.268 that envelope also
+  bills a `claude-haiku-4-5` side-call on every run, so the resolver identifies the model
+  that served the MAIN turn (the `modelUsage` entry matching the envelope's top-level
+  `usage`) and confirms the requested id against that; where `usage` does not single out
+  one entry — notably when the request and the side-call are the SAME model, which the CLI
+  merges into one entry — it falls back to the whole billed set. A recorded `unknown` means
+  the envelope did not confirm the request — a substitution, or an absent/ambiguous
+  envelope. It is never a guess.
 
 ## Architecture
 
@@ -74,6 +92,8 @@ Production report and optional persona generation at `app.ashitaorbis.com/psyche
 | Component | Location |
 |-----------|----------|
 | Production prompt + API call | `applications/ashitaorbis/api/src/routes/psyche.ts` |
+| Model policy + monthly budget | `applications/ashitaorbis/api/src/config/psyche-model-policy.ts` |
+| Canonical website disclosure | `applications/ashitaorbis/tier-3-nextjs/src/lib/psyche-disclosure.ts` |
 | Benchmark prompt (must stay in sync) | `benchmark/run_eval.py` SYSTEM_PROMPT constant |
 | 7-model benchmark report | `benchmark/report.md` |
 | Synthetic stress tests | `benchmark/synthetic/summary.md` |

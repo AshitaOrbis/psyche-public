@@ -779,9 +779,13 @@ def _ensure_manifest_record(profile: PsycheProfile, instrument_id: str, inst_dat
 
 
 def _merge_estimates(estimates: list[TraitEstimate]) -> MergedTrait:
-    """Merge multiple method estimates into a single score with CI."""
+    """Merge estimates with CI; raise ValueError for unrecognized methods."""
     if not estimates:
         return MergedTrait(final_score=50.0, confidence="low")
+
+    for e in estimates:
+        if e.method not in METHOD_WEIGHTS:
+            raise ValueError(f"Unknown estimate method: {e.method!r}")
 
     if len(estimates) == 1:
         e = estimates[0]
@@ -798,7 +802,7 @@ def _merge_estimates(estimates: list[TraitEstimate]) -> MergedTrait:
     total_weight = 0.0
     weighted_sum = 0.0
     for e in estimates:
-        w = METHOD_WEIGHTS.get(e.method, 0.1)
+        w = METHOD_WEIGHTS[e.method]
         # Adjust weight by confidence
         conf_mult = {"high": 1.0, "medium": 0.7, "low": 0.4}.get(e.confidence, 0.5)
         effective_w = w * conf_mult

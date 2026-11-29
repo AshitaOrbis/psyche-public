@@ -140,7 +140,7 @@ def stage_status(
         "missing_sample": [list(c.key) for c in missing[:MISSING_SAMPLE_LIMIT]],
         "missing_sample_truncated": len(missing) > MISSING_SAMPLE_LIMIT,
     }
-    complete = not missing and not unresolved_rows
+    complete = not missing and failed == 0 and cap_aborted == 0 and not unresolved_rows
     status["complete"] = complete
     status["status"] = "COMPLETE" if complete else "PARTIAL"
     if extra:

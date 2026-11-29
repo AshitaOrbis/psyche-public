@@ -95,6 +95,9 @@ Deferred improvements and future work for Psyche.
 - [ ] Research paper: add methods correction note re context contamination (blindness claim doesn't hold for Claude-CLI runs pre-2026-06-09); annotate 1M-experiment and psycheeval v0.2/v0.3 Opus-judge results as non-blind
 - [ ] Optional: quantify contamination effect size post hoc using the clean GPT-5.4 judge arm vs contaminated Opus arm on identical inputs
 
+## Done — pending deploy
+- [x] Big Five comparison chart (NEO-120 vs NEO-300 side by side) — done 2026-09-17 on branch `psyche-neo-comparison-chart-2026-09-17` (commit 69c0ecc; MERGED into master 2026-09-19 as 4642279 after its review of record and a live re-attestation; built locally to `web/dist`, not published — psyche-public is push-locked and any publish goes through its own gated path; bq-2731). New dashboard tab "facets": grouped horizontal bars per domain, aligned by facet id (`web/src/components/neoFacetAlignment.ts`), explicit empty state when either instrument is absent. Tests: `web/tests/neo-facet-alignment.test.ts`, `web/tests/neo-facet-comparison-tab.test.tsx`. The private merge is done; a public publish is a separate, gated step.
+
 ## Future Enhancements
 - [ ] Multi-user support (compare profiles)
 - [ ] Longitudinal tracking (profile over time)
@@ -102,7 +105,6 @@ Deferred improvements and future work for Psyche.
 - [ ] Test-retest reliability computation
 - [ ] Embedding-based corpus deduplication
 - [ ] Profile versioning dashboard
-- [ ] Big Five comparison chart (NEO-120 vs NEO-300 side by side)
 - [ ] ChatLedger deep integration (extract communication style metrics)
 - [ ] LLM-generated persona model refinement (use Claude to enhance rules-based persona)
 - [ ] MCP endpoint + MCP-Apps custom UI for Psyche results (owner note 2026-07-22 note-6006e7, via @benhylak MCP-custom-UI post): consider exposing profile/report data through an MCP server so models consume it structured, and serving the result UI (radar charts, report views) as an MCP App rendered in-client. Design consideration only — spec'd in research/understanding-ai-compendium/COMMISSION.md (MCP endpoint design increment); understanding-AI project is the lead implementation.

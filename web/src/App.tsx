@@ -42,41 +42,6 @@ export default function App() {
 
   const setActiveInstrument = usePsycheStore((s) => s.setActiveInstrument);
 
-  // Active test in progress — dispatch to appropriate runner
-  if (activeId) {
-    if (isAdaptiveInstrument(activeId)) {
-      const itemBankUrl = activeId === "cat-big5"
-        ? "/item-banks/big5-grm-params.json"
-        : "/item-banks/hexaco-grm-params.json";
-      const instrumentName = activeId === "cat-big5" ? "CAT Big Five" : "CAT HEXACO";
-      return (
-        <AdaptiveTestRunner
-          instrumentId={activeId}
-          instrumentName={instrumentName}
-          itemBankUrl={itemBankUrl}
-          onComplete={() => setActiveInstrument(null)}
-          onExit={() => setActiveInstrument(null)}
-        />
-      );
-    }
-    return <TestRunner />;
-  }
-
-  // Profile Dashboard view
-  if (view === "dashboard") {
-    return (
-      <div>
-        <div style={{ maxWidth: 960, margin: "0 auto", padding: "1rem 2rem 0" }}>
-          <button onClick={() => setView("instruments")} style={btnLink}>
-            &larr; Back to Instruments
-          </button>
-        </div>
-        <ProfileDashboard />
-      </div>
-    );
-  }
-
-  // Instruments view
   const handleExport = () => {
     const json = exportData();
     const blob = new Blob([json], { type: "application/json" });
@@ -88,6 +53,78 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const storageBanner = storageError && (
+    <div
+      role="alert"
+      style={{
+        margin: "1rem 0",
+        padding: "0.75rem 1rem",
+        background: "#fef2f2",
+        border: "1px solid #fecaca",
+        borderRadius: "0.375rem",
+        color: "#991b1b",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "1rem",
+      }}
+    >
+      <span>{storageError}</span>
+      <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>
+        <button onClick={handleExport} style={btnSecondary}>
+          Export now
+        </button>
+        <button onClick={clearStorageError} style={btnLink}>
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+
+  // Active test in progress — dispatch to appropriate runner
+  if (activeId) {
+    if (isAdaptiveInstrument(activeId)) {
+      const itemBankUrl = activeId === "cat-big5"
+        ? "/item-banks/big5-grm-params.json"
+        : "/item-banks/hexaco-grm-params.json";
+      const instrumentName = activeId === "cat-big5" ? "CAT Big Five" : "CAT HEXACO";
+      return (
+        <>
+          {storageBanner}
+          <AdaptiveTestRunner
+            instrumentId={activeId}
+            instrumentName={instrumentName}
+            itemBankUrl={itemBankUrl}
+            onComplete={() => setActiveInstrument(null)}
+            onExit={() => setActiveInstrument(null)}
+          />
+        </>
+      );
+    }
+    return (
+      <>
+        {storageBanner}
+        <TestRunner />
+      </>
+    );
+  }
+
+  // Profile Dashboard view
+  if (view === "dashboard") {
+    return (
+      <div>
+        {storageBanner}
+        <div style={{ maxWidth: 960, margin: "0 auto", padding: "1rem 2rem 0" }}>
+          <button onClick={() => setView("instruments")} style={btnLink}>
+            &larr; Back to Instruments
+          </button>
+        </div>
+        <ProfileDashboard />
+      </div>
+    );
+  }
+
+  // Instruments view
   const handleImport = () => {
     const input = document.createElement("input");
     input.type = "file";
@@ -145,33 +182,7 @@ export default function App() {
       </div>
 
       {/* Storage health (psy-9): non-silent quota error + approximate usage */}
-      {storageError && (
-        <div
-          role="alert"
-          style={{
-            margin: "1rem 0",
-            padding: "0.75rem 1rem",
-            background: "#fef2f2",
-            border: "1px solid #fecaca",
-            borderRadius: "0.375rem",
-            color: "#991b1b",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: "1rem",
-          }}
-        >
-          <span>{storageError}</span>
-          <div style={{ display: "flex", gap: "0.5rem", flexShrink: 0 }}>
-            <button onClick={handleExport} style={btnSecondary}>
-              Export now
-            </button>
-            <button onClick={clearStorageError} style={btnLink}>
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
+      {storageBanner}
       {storageBytes > 0 && (
         <p style={{ fontSize: "0.75rem", color: "#9ca3af", margin: "0.5rem 0 0" }}>
           Browser storage used: ~{formatBytes(storageBytes)}

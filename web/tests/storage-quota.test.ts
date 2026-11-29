@@ -48,6 +48,130 @@ describe("psy-9: text response cap on write", () => {
   });
 });
 
+describe("bq-7426: failed first read blocks persistence", () => {
+  const savedState = {
+    sessions: {
+      "synthetic-b1": {
+        instrumentId: "synthetic-b1",
+        startedAt: 1000,
+        responses: [{ itemId: "synthetic-b1-1", value: 3, timestamp: 1001 }],
+      },
+    },
+    results: {
+      "synthetic-b1": { instrumentId: "synthetic-b1", completedAt: 1002, scores: [] },
+    },
+    selectedTier: "lite",
+    activeInstrumentId: "synthetic-b1",
+    currentItemIndex: 1,
+  };
+  const savedBytes = JSON.stringify({ state: savedState, version: 0 }, null, 2);
+  const unavailableMessage =
+    "Browser storage is unavailable — progress is temporary. Export your data now to avoid losing it.";
+
+  async function freshStore(
+    failure: "getItem" | "accessor" | "none",
+    data = new Map<string, string>([[STORE_KEY, savedBytes]]),
+  ) {
+    vi.resetModules();
+    let failFirstRead = failure !== "none";
+    const storage = {
+      getItem: vi.fn((key: string) => {
+        if (failure === "getItem" && key === STORE_KEY && failFirstRead) {
+          failFirstRead = false;
+          throw new DOMException("synthetic blocked read", "SecurityError");
+        }
+        return data.get(key) ?? null;
+      }),
+      setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
+      removeItem: vi.fn((key: string) => { data.delete(key); }),
+      clear: vi.fn(() => data.clear()),
+      key: vi.fn((index: number) => [...data.keys()][index] ?? null),
+      get length() { return data.size; },
+    };
+    const accessor = vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+      if (failure === "accessor" && failFirstRead) {
+        failFirstRead = false;
+        throw new DOMException("synthetic blocked access", "SecurityError");
+      }
+      return storage;
+    });
+    // Zustand 5 acquires an unused default adapter before our adapter's read.
+    accessor.mockReturnValueOnce(storage);
+    const { usePsycheStore: store } = await import("../src/state/store");
+    // Flush the queued health report and the independent availability probe.
+    await Promise.resolve();
+    await Promise.resolve();
+    return { store, storage, data };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it.each([
+    ["a", "getItem"],
+    ["b", "accessor"],
+  ] as const)("(%s) preserves saved bytes after failed first %s and ordinary change", async (_, failure) => {
+    const { store, storage, data } = await freshStore(failure);
+    expect.soft(data.get(STORE_KEY)).toBe(savedBytes);
+    expect.soft(store.getState().storageError).toBe(unavailableMessage);
+
+    store.getState().setTier("heavy");
+    await Promise.resolve();
+
+    expect.soft(data.get(STORE_KEY)).toBe(savedBytes);
+    expect.soft(storage.setItem.mock.calls.filter(([key]) => key === STORE_KEY)).toHaveLength(0);
+    expect.soft(store.getState().storageError).toBe(unavailableMessage);
+
+    const { store: reloaded } = await freshStore("none", data);
+    expect.soft(reloaded.getState()).toMatchObject(savedState);
+    reloaded.getState().setTier("heavy");
+    expect.soft(JSON.parse(data.get(STORE_KEY)!).state).toEqual({ ...savedState, selectedTier: "heavy" });
+  });
+
+  it("(c) keeps the banner and saved bytes after dismissal, another change and removal", async () => {
+    const { store, storage, data } = await freshStore("getItem");
+    // The one-shot failure is over; storage really works before dismissal.
+    expect(storage.getItem(STORE_KEY)).toBe(data.get(STORE_KEY));
+    store.getState().clearStorageError();
+    await Promise.resolve();
+    expect.soft(store.getState().storageError).toBe(unavailableMessage);
+
+    store.getState().setTier("heavy");
+    expect.soft(data.get(STORE_KEY)).toBe(savedBytes);
+    store.persist.clearStorage();
+    expect.soft(storage.removeItem.mock.calls.filter(([key]) => key === STORE_KEY)).toHaveLength(0);
+    expect.soft(data.get(STORE_KEY)).toBe(savedBytes);
+    expect.soft(store.getState().storageError).toBe(unavailableMessage);
+  });
+
+  it("(d) persists an ordinary first run when the initial read returns null", async () => {
+    const { store, storage, data } = await freshStore("none", new Map());
+    expect(data.has(STORE_KEY)).toBe(false);
+    store.getState().setTier("heavy");
+
+    expect(storage.setItem.mock.calls.some(([key]) => key === STORE_KEY)).toBe(true);
+    expect(JSON.parse(data.get(STORE_KEY)!).state).toEqual({
+      sessions: {}, results: {}, selectedTier: "heavy", activeInstrumentId: null, currentItemIndex: 0,
+    });
+    expect(store.getState().storageError).toBeNull();
+  });
+
+  it("(e) hydrates the same saved bytes on fresh module loads and resumes writes", async () => {
+    const { data } = await freshStore("none");
+    expect(data.get(STORE_KEY)).toBe(savedBytes);
+    const { store, storage } = await freshStore("none", data);
+    expect(store.getState()).toMatchObject(savedState);
+
+    store.getState().setTier("heavy");
+
+    expect(storage.setItem.mock.calls.some(([key]) => key === STORE_KEY)).toBe(true);
+    expect(JSON.parse(data.get(STORE_KEY)!).state).toEqual({ ...savedState, selectedTier: "heavy" });
+    expect(store.getState().storageError).toBeNull();
+  });
+});
+
 describe("psy-9: quota-aware storage adapter", () => {
   beforeEach(() => {
     localStorage.clear();

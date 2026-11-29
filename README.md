@@ -32,7 +32,7 @@ pnpm install
 pnpm dev        # http://localhost:5173
 ```
 
-Complete the instrument battery (up to 39 instruments across four phases, tiered by depth), then export your results as JSON for profile synthesis.
+Complete the instrument battery (up to 31 selectable instruments across four phases, tiered by depth), then export your results as JSON for profile synthesis.
 
 ### Analysis Pipeline (Text Corpus)
 
@@ -80,13 +80,13 @@ uv run psyche report
 
 ## Instrument Battery
 
-39 instruments organized into three tiers of increasing depth. Tiers are additive with replacement — higher tiers substitute longer-form instruments for their shorter counterparts. See [docs/EVOLUTION.md](docs/EVOLUTION.md) for full development history and design rationale.
+31 selectable instruments organized into three tiers of increasing depth. Tiers are additive with replacement — higher tiers substitute longer-form instruments for their shorter counterparts. See [docs/EVOLUTION.md](docs/EVOLUTION.md) for full development history and design rationale.
 
 | Tier | Instruments | Items | Time |
 |------|------------|-------|------|
 | **Lite** | 15 | ~260 | ~35 min |
 | **Standard** | 20 | ~590 | ~80 min |
-| **Heavy** | 33 | ~1,130+ | ~160 min |
+| **Heavy** | 31 | ~1,070 | ~150 min |
 
 ### Core Battery (all tiers)
 
@@ -97,7 +97,7 @@ uv run psyche report
 | NCS-18 | 18 | Need for Cognition |
 | Rosenberg | 10 | Self-esteem |
 | SD3 | 27 | Dark Triad |
-| PHQ-8 + GAD-7 | 15 | Depression/anxiety screening (public tiers). The full PHQ-9 — 16 items, including the suicidal-ideation item — is registered for the private `heavy` tier only; see `web/src/instruments/phq8-gad7.ts` for why. |
+| PHQ-8 + GAD-7 | 15 | Depression/anxiety screening. The full PHQ-9 remains private-source-only and is not registered or selectable by the public initializer; see `web/src/instruments/phq8-gad7.ts` for why. |
 | ECR-R | 36 | Attachment |
 | ERQ-10 | 10 | Emotion regulation |
 | IRI-28 | 28 | Empathy (4 dimensions) |
@@ -123,7 +123,6 @@ uv run psyche report
 | Instrument | Items | Measures |
 |-----------|-------|----------|
 | HEXACO-200 | 200 | Full HEXACO (replaces HEXACO-60) |
-| CAT Big Five + HEXACO | ~40-60 adaptive | GRM-based adaptive refinement |
 | AOT-13 | 13 | Open-minded thinking |
 | IUS-12 | 12 | Intolerance of uncertainty |
 | SCS-26 | 26 | Self-compassion |

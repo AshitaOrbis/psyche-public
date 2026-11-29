@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from rich.console import Console
 
 from ..config import DEFAULT_CLAUDE_MODEL, resolve_model_id
+from ..corpus.manager import load_redactor
 from ..corpus.types import TextSample
 
 # Import prompts
@@ -61,6 +62,22 @@ class LLMAnalysisResult(BaseModel):
     model_requested: str = ""
     model_used: str = ""
     total_tokens: int = 0
+
+
+def redact_prompt(redact, prompt: str, where: str) -> str:
+    """Credential-redact a prompt as it is sent (PLAN row 467).
+
+    load_samples redacts each sample, but segment_samples re-joins a long sample with single
+    spaces, which can assemble a shape no sample carried (a context word and a key run held apart
+    by more separators than the redactor's prose rule allows). The formatted prompt is the text
+    that leaves, so it is redacted again here. Class counts only, never a matched value.
+    """
+    counts: dict[str, int] = {}
+    prompt = redact(prompt, counts)
+    if counts:
+        console.print(f"  Redacted in the prompt sent from {where}: "
+                      + ", ".join(f"{k} x{v}" for k, v in sorted(counts.items())))
+    return prompt
 
 
 def segment_samples(
@@ -165,6 +182,7 @@ def analyze_big_five(
     model: str = DEFAULT_CLAUDE_MODEL,
 ) -> tuple[BigFiveResult, int]:
     """Run Big Five personality inference on text samples."""
+    redact = load_redactor()  # row 467: before the client, so a missing redactor raises first
     client = Anthropic()
     full_model_id = resolve_model_id(model)  # SDK requires full ID, not alias
     chunks = prepare_text_chunks(samples)
@@ -175,7 +193,7 @@ def analyze_big_five(
     for i, chunk in enumerate(chunks):
         console.print(f"  Analyzing chunk {i + 1}/{len(chunks)} ({len(chunk.split())} words)...")
 
-        prompt = BIG_FIVE_ASSESSMENT_PROMPT.format(text_samples=chunk)
+        prompt = redact_prompt(redact, BIG_FIVE_ASSESSMENT_PROMPT.format(text_samples=chunk), "analyze_big_five")
 
         response = client.messages.create(
             model=full_model_id,
@@ -215,13 +233,14 @@ def analyze_values(
     model: str = DEFAULT_CLAUDE_MODEL,
 ) -> tuple[ValuesResult, int]:
     """Run Schwartz Values inference on text samples."""
+    redact = load_redactor()  # row 467: before the client, so a missing redactor raises first
     client = Anthropic()
     full_model_id = resolve_model_id(model)
     chunks = prepare_text_chunks(samples, max_chunks=3)
 
     # Use the most diverse chunk
     chunk = chunks[0] if chunks else ""
-    prompt = VALUES_ASSESSMENT_PROMPT.format(text_samples=chunk)
+    prompt = redact_prompt(redact, VALUES_ASSESSMENT_PROMPT.format(text_samples=chunk), "analyze_values")
 
     console.print(f"  Analyzing values ({len(chunk.split())} words)...")
 

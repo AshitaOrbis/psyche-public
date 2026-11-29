@@ -33,9 +33,9 @@ ANALYSIS_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ANALYSIS_ROOT))
 
 from psyche_analysis.corpus.types import TextSample
-from psyche_analysis.corpus.manager import load_samples, _code_ratio
+from psyche_analysis.corpus.manager import load_redactor, load_samples, _code_ratio
 from psyche_analysis.methods.empath_analysis import EmpathResult, analyze_empath, compute_norms, CategoryNorms
-from psyche_analysis.methods.llm_claude import segment_samples
+from psyche_analysis.methods.llm_claude import redact_prompt, segment_samples
 
 from rich.console import Console
 from rich.table import Table
@@ -315,6 +315,10 @@ def _call_claude(
     (requested vs. actually-billed model ids, fallback flag) is appended to
     it so the run record can capture silent model_refusal_fallback swaps.
     """
+    # PLAN row 467: every prompt is redacted as sent. load_samples cleans each sample, but
+    # segment_samples re-joins a long one with single spaces, which can assemble a credential
+    # shape no sample carried. A missing redactor raises here, before the call.
+    prompt = redact_prompt(load_redactor(), prompt, "analyze_corpus")
     cap: dict = {}
     out = call_claude_isolated(
         prompt, system=system, model=model, timeout=300, capture=cap

@@ -37,6 +37,7 @@ from psycheeval.models import (
     PersonaSeed,
     ProfileBundle,
     Scenario,
+    profile_text_is_blank,
 )
 from psycheeval.personas import PUBLIC_INSPIRED, persona_type_index
 
@@ -117,6 +118,16 @@ def _profile_text_for_condition(bundle: ProfileBundle, condition: Condition) -> 
             f"(bundle field {field_name!r} is empty). A treatment row must never "
             f"fall back to the C0 prompt."
         )
+    # bq-2024: dispatch-time guard. The model validator rejects blank text when a
+    # bundle is built or read, but an object constructed without validation, or
+    # mutated after it, would otherwise reach _render_prompt, where "" becomes the
+    # C0 prompt under a treatment label.
+    if profile_text_is_blank(pc.profile_text):
+        raise ValueError(
+            f"Condition {cond_val!r} has blank profile text for user {bundle.user_id!r} "
+            f"(bundle field {field_name!r}). A treatment row must never "
+            f"fall back to the C0 prompt."
+        )
     return pc.profile_text
 
 
@@ -163,16 +174,31 @@ def build_manifest(
             are printed either way.
 
     Raises:
-        ManifestPreflightError: on an unknown condition (always), or on a
-            missing bundle / missing treatment field when ``strict``.
+        ManifestPreflightError: always on an unknown condition, a condition
+            selection the pilot does not configure, input that fails
+            validation, no scenarios, or an empty manifest; on a missing
+            bundle / missing treatment field when ``strict``.
     """
     authors = authors or config.AUTHOR_MODELS
     pilot_dir = config.pilot_dir(pilot_name)
 
-    scenarios = list(read_jsonl(pilot_dir / "scenarios.jsonl", Scenario))
+    try:
+        scenarios = list(read_jsonl(pilot_dir / "scenarios.jsonl", Scenario))
+        bundles = {
+            b.user_id: b for b in read_jsonl(pilot_dir / "profile_bundles.jsonl", ProfileBundle)
+        }
+    except ValueError as exc:
+        # A record that fails validation (blank treatment text among them, bq-2024)
+        # is a preflight failure like any other: no model call, a nonzero exit.
+        raise ManifestPreflightError(pilot_name, f"input failed validation: {exc}") from exc
+    # bq-2025: an empty or blank-only scenarios file yields no rows, and the author
+    # stage used to report a zero-row run COMPLETE. No scenarios is no experiment.
+    if not scenarios:
+        raise ManifestPreflightError(
+            pilot_name, f"no scenarios in {pilot_dir / 'scenarios.jsonl'}; nothing to generate"
+        )
     if scenario_limit > 0:
         scenarios = sorted(scenarios, key=lambda s: s.scenario_id)[:scenario_limit]
-    bundles = {b.user_id: b for b in read_jsonl(pilot_dir / "profile_bundles.jsonl", ProfileBundle)}
 
     conds = config.conditions_for(pilot_name)
     core_conds = list(conds["core"])
@@ -187,6 +213,25 @@ def build_manifest(
             pilot_name,
             f"unknown condition(s) {sorted(unknown)}; known: {sorted(CONDITION_FIELD_MAP)}",
         )
+
+    # bq-2025: a condition selection is checked against what this pilot configures.
+    # An unknown or unconfigured name used to be dropped without a word, and a
+    # selection matching nothing produced an empty manifest. Always fatal, like an
+    # unknown configured condition.
+    if condition_whitelist is not None:
+        configured = set(core_conds) | set(public_extra)
+        if not condition_whitelist:
+            raise ManifestPreflightError(
+                pilot_name,
+                "empty condition selection; omit it to generate every configured condition",
+            )
+        unselectable = sorted(c for c in condition_whitelist if c not in configured)
+        if unselectable:
+            raise ManifestPreflightError(
+                pilot_name,
+                f"condition selection {unselectable} is not configured for this pilot; "
+                f"configured: {sorted(configured)}",
+            )
 
     persona_types = persona_type_index(pilot_name)
 
@@ -259,6 +304,14 @@ def build_manifest(
             f"({len(defects)} configured cells dropped). Condition effects from "
             f"this run are not balanced."
         )
+    # bq-2025: judged on the EXPECTED workload, never the pending one, so a resume
+    # whose rows were all generated earlier still has a full manifest and succeeds.
+    if not manifest:
+        raise ManifestPreflightError(
+            pilot_name,
+            "the selection produced an empty manifest (no scenario x condition x author "
+            "cell to generate); a zero-row run is not a completed experiment",
+        )
     return manifest
 
 
@@ -322,11 +375,11 @@ def run_pilot(
     run_d.mkdir(parents=True, exist_ok=True)
 
     pilot_dir = config.pilot_dir(pilot_name)
-    scenarios = {s.scenario_id: s for s in read_jsonl(pilot_dir / "scenarios.jsonl", Scenario)}
-    bundles = {b.user_id: b for b in read_jsonl(pilot_dir / "profile_bundles.jsonl", ProfileBundle)}
 
     # Preflight FIRST: a cell the pilot configures but cannot produce stops
-    # the run before a single model call is billed.
+    # the run before a single model call is billed. It also precedes this
+    # function's own reads, so input that fails validation surfaces as a
+    # preflight failure rather than a raw traceback.
     manifest = build_manifest(
         pilot_name,
         authors=authors,
@@ -334,6 +387,8 @@ def run_pilot(
         scenario_limit=scenario_limit,
         strict=strict_manifest,
     )
+    scenarios = {s.scenario_id: s for s in read_jsonl(pilot_dir / "scenarios.jsonl", Scenario)}
+    bundles = {b.user_id: b for b in read_jsonl(pilot_dir / "profile_bundles.jsonl", ProfileBundle)}
     manifest_path = run_d / "run_manifest.jsonl"
     with manifest_path.open("w") as fh:
         for row in manifest:
@@ -582,11 +637,12 @@ def main() -> None:
     )
     ap.add_argument(
         "--conditions",
-        default="",
+        default=None,
         help=(
             "Comma-separated condition whitelist (e.g. 'C_GENERIC_CONTRACT,L1,L2'). "
-            "If empty (default), all pilot conditions are dispatched. Useful for v0.3 "
-            "Phase 1/2 generation where only new conditions need to be authored."
+            "Omit it to dispatch every configured pilot condition; a selection that is "
+            "given but names nothing is refused. Useful for v0.3 Phase 1/2 generation "
+            "where only new conditions need to be authored."
         ),
     )
     ap.add_argument(
@@ -619,9 +675,12 @@ def main() -> None:
         ),
     )
     args = ap.parse_args()
+    # bq-2025: omission (None) means every configured condition. A selection that
+    # was given is always parsed, so `--conditions ""` reaches the preflight as an
+    # empty selection and is refused instead of silently meaning "all".
     condition_whitelist = (
         {c.strip() for c in args.conditions.split(",") if c.strip()}
-        if args.conditions else None
+        if args.conditions is not None else None
     )
     try:
         run_pilot(

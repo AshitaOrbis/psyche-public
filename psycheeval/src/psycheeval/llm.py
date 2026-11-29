@@ -10,6 +10,7 @@ responses with tolerant fallbacks (strip ``` fences, find outermost braces).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -243,6 +245,33 @@ def _is_claude_cap_burn(stderr: str, returncode: int, stdout: str = "") -> bool:
     return False
 
 
+_CLI_ERROR_CLASS_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("rate_limit_or_cap", _CLAUDE_CAP_MARKERS),
+    ("server_overloaded", ("overloaded", "529", "503 ", "502 ", "internal server error")),
+    ("timeout", ("timed out", "timeout")),
+    ("network", ("econnrefused", "connection reset", "econnreset", "enotfound", "getaddrinfo")),
+    ("empty_output", ()),  # handled by the emptiness check below
+)
+
+
+def _classify_cli_failure(stdout: str, stderr: str) -> str:
+    """Coarse, non-sensitive error classification for CLI-failure diagnostics.
+
+    bq-1191 / bq-1314: the failure logger used to persist up to 1,000 raw
+    characters each of stdout/stderr. This gives a diagnostic signal for the
+    same forensic purpose (why did the cap-burn heuristic miss this burst?)
+    without ever writing prompt fragments, account metadata, or credentials
+    to disk.
+    """
+    combined = f"{stdout}\n{stderr}".lower()
+    for label, markers in _CLI_ERROR_CLASS_MARKERS:
+        if markers and any(marker in combined for marker in markers):
+            return label
+    if not stdout.strip() and not stderr.strip():
+        return "empty_output"
+    return "unknown"
+
+
 def _call_claude_cli(prompt: str, model_key: str, timeout: int = 300) -> LLMResponse:
     spec = MODELS[model_key]
     assert spec.provider == "claude-cli"
@@ -289,17 +318,33 @@ def _call_claude_cli(prompt: str, model_key: str, timeout: int = 300) -> LLMResp
         try:
             from datetime import datetime
             import json as _json
-            log_path = os.path.join(os.path.expanduser("~"), "claudeworkspace", "psyche", "psycheeval", "logs", "claude_cli_failures.jsonl")
-            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            # bq-1191 / bq-1314: this used to write to a path hard-coded onto
+            # the canonical workspace checkout (~/claudeworkspace/psyche/...)
+            # — inside this tracked, publishable source tree regardless of
+            # which clone the code actually runs from — and it copied up to
+            # 1000 raw characters each of stdout/stderr verbatim. CLI failures
+            # can carry prompt fragments, account metadata, or credentials;
+            # a diagnostic file at that path can turn into a privacy leak on
+            # the very next publish without anyone adding sensitive bytes on
+            # purpose. Diagnostics now live outside every publish root (the
+            # OS temp dir, which is never part of this or any git checkout),
+            # and record only classification, lengths, and a non-reversible
+            # hash — never the raw preview text.
+            diagnostics_dir = Path(tempfile.gettempdir()) / "psycheeval-diagnostics"
+            diagnostics_dir.mkdir(parents=True, exist_ok=True)
+            log_path = diagnostics_dir / "claude_cli_failures.jsonl"
+            content_hash = hashlib.sha256(
+                (stdout + "\x00" + stderr).encode("utf-8", errors="replace")
+            ).hexdigest()
             with open(log_path, "a") as fh:
                 fh.write(_json.dumps({
                     "ts": datetime.utcnow().isoformat(),
                     "model_key": model_key,
                     "rc": result.returncode,
+                    "error_class": _classify_cli_failure(stdout, stderr),
                     "stdout_len": len(stdout),
                     "stderr_len": len(stderr),
-                    "stdout_preview": stdout[:1000],
-                    "stderr_preview": stderr[:1000],
+                    "content_sha256": content_hash,
                     "elapsed_s": elapsed,
                 }) + "\n")
         except Exception:
@@ -358,13 +403,24 @@ def _call_codex_cli(prompt: str, model_key: str, timeout: int = 600) -> LLMRespo
         cmd.extend(["-c", f'model_reasoning_effort="{spec.reasoning_effort}"'])
 
     start = time.time()
-    result = subprocess.run(
-        cmd,
-        input=prompt,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    # bq-1189: codex exec used to inherit the caller's cwd, which for every
+    # documented driver is the `psycheeval` run directory — the same
+    # directory that holds blinding_key.json, manifests, profile bundles,
+    # latent ground-truth records, prior outputs, and reports. `-s read-only`
+    # only limits writes; it does not stop the process from reading whatever
+    # its cwd exposes, and judge prompts embed model-produced assistant text
+    # that could try to point the judge at those local files. Run every
+    # invocation from a freshly created, empty temp directory instead — the
+    # prompt is the only input, delivered on stdin, exactly as documented.
+    with tempfile.TemporaryDirectory(prefix="psycheeval-codex-") as isolated_cwd:
+        result = subprocess.run(
+            cmd,
+            input=prompt,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=isolated_cwd,
+        )
     elapsed = time.time() - start
 
     if result.returncode != 0:

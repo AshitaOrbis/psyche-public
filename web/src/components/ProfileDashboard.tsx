@@ -16,6 +16,7 @@ import {
   Cell,
 } from "recharts";
 import { sanitizeImportedProfile } from "./sanitizeProfile";
+import { NeoFacetComparisonTab } from "./NeoFacetComparisonTab";
 
 /** Manifest types for profile selector */
 interface ManifestEntry {
@@ -74,6 +75,8 @@ interface ProfileData {
   big_five: {
     domains: Record<string, MergedTrait>;
     facets: Record<string, unknown>;
+    /** Per-facet instrument scores (synthesis FacetScore); validated by facetMapsFromProfile. */
+    facet_scores?: unknown[];
   };
   values: {
     values: Record<string, MergedTrait>;
@@ -228,7 +231,7 @@ function severityColor(s: string | null): string {
 export function ProfileDashboard() {
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [expandedDomain, setExpandedDomain] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "methods" | "values" | "cognitive" | "extended" | "persona" | "narrative" | "corpus">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "methods" | "facets" | "values" | "cognitive" | "extended" | "persona" | "narrative" | "corpus">("overview");
   const [loading, setLoading] = useState(true);
   const [profileList, setProfileList] = useState<ManifestEntry[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>("");
@@ -393,9 +396,18 @@ export function ProfileDashboard() {
         )}
       </div>
 
-      {/* Tab navigation */}
-      <div style={{ display: "flex", gap: "0.25rem", borderBottom: "2px solid #e5e7eb", marginBottom: "2rem" }}>
-        {(["overview", "methods", "values", "cognitive", "extended", "corpus", "persona", "narrative"] as const).map((tab) => (
+      {/* Tab navigation — scrolls sideways inside itself at phone width; the grey
+          baseline is an inset shadow so the scroll clip cannot hide the active underline */}
+      <div
+        style={{
+          display: "flex",
+          gap: "0.25rem",
+          boxShadow: "inset 0 -2px 0 #e5e7eb",
+          marginBottom: "2rem",
+          overflowX: "auto",
+        }}
+      >
+        {(["overview", "methods", "facets", "values", "cognitive", "extended", "corpus", "persona", "narrative"] as const).map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -409,7 +421,8 @@ export function ProfileDashboard() {
               cursor: "pointer",
               fontSize: "0.875rem",
               textTransform: "capitalize",
-              marginBottom: "-2px",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
             }}
           >
             {tab}
@@ -422,6 +435,7 @@ export function ProfileDashboard() {
         <OverviewTab profile={profile} radarData={radarData} expandedDomain={expandedDomain} setExpandedDomain={setExpandedDomain} />
       )}
       {activeTab === "methods" && <MethodsTab profile={profile} />}
+      {activeTab === "facets" && <NeoFacetComparisonTab facetScores={profile.big_five.facet_scores} />}
       {activeTab === "values" && <ValuesTab profile={profile} />}
       {activeTab === "cognitive" && <CognitiveTab profile={profile} />}
       {activeTab === "extended" && <ExtendedBatteryTab profile={profile} />}

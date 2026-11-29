@@ -504,3 +504,49 @@ class TestMethodWeights:
         for method, weight in METHOD_WEIGHTS.items():
             assert weight >= 0.0, f"{method} has negative weight {weight}"
             assert weight == weight, f"{method} weight is NaN"  # NaN check
+
+
+class TestMergeMethodValidation:
+    @pytest.mark.parametrize("method", ["UNKNOWN", "huggingfaec", "", "HuggingFace", " huggingface", "llm-gpt"])
+    @pytest.mark.parametrize("position", ["only", "first", "last"])
+    def test_rejects_unknown_methods(self, method, position):
+        from psyche_analysis.synthesis.merge import _merge_estimates
+        from psyche_analysis.synthesis.profile import TraitEstimate
+
+        invalid = TraitEstimate(score=90, confidence="high", method=method)
+        valid = TraitEstimate(score=10, confidence="high", method="huggingface")
+        estimates = {"only": [invalid], "first": [invalid, valid], "last": [valid, invalid]}[position]
+        with pytest.raises(ValueError) as exc:
+            _merge_estimates(estimates)
+        assert str(exc.value) == f"Unknown estimate method: {method!r}"
+
+    @pytest.mark.parametrize("method", list(METHOD_WEIGHTS))
+    def test_known_single_estimate_preserves_result(self, method):
+        from psyche_analysis.synthesis.merge import _merge_estimates
+        from psyche_analysis.synthesis.profile import TraitEstimate
+
+        estimate = TraitEstimate(score=60, confidence="high", method=method)
+        merged = _merge_estimates([estimate])
+        assert (merged.final_score, merged.ci_lower, merged.ci_upper) == (60, 45, 75)
+        assert merged.confidence == "high"
+        assert merged.estimates == [estimate]
+
+    @pytest.mark.parametrize("confidence, expected", [("high", 69.1), ("medium", 71.7), ("low", 74.8)])
+    def test_known_weighting_preserved(self, confidence, expected):
+        from psyche_analysis.synthesis.merge import _merge_estimates
+        from psyche_analysis.synthesis.profile import TraitEstimate
+
+        merged = _merge_estimates([
+            TraitEstimate(score=80, confidence="high", method="llm-claude"),
+            TraitEstimate(score=40, confidence=confidence, method="huggingface"),
+            TraitEstimate(score=100, confidence="high", method="empath"),
+        ])
+        assert merged.final_score == expected
+
+    def test_empty_estimates_preserve_default(self):
+        from psyche_analysis.synthesis.merge import _merge_estimates
+
+        merged = _merge_estimates([])
+        assert merged.final_score == 50
+        assert merged.confidence == "low"
+        assert merged.estimates == []

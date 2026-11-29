@@ -17,7 +17,9 @@ Usage:
     export DEEPINFRA_API_KEY=...
     ./benchmark/run_eval.py [--phase prepare|generate|score|judge|analyze|all]
 """
+import hashlib
 import json
+import math
 import os
 import random
 import subprocess
@@ -173,19 +175,117 @@ MODELS = {
 }
 
 
-# Alias -> current full model ID. Mirrors psyche_analysis/config.py; kept
-# duplicated here so the benchmark has no package dependency on the
-# analysis tree. Keep in sync with ~/.claude/CLAUDE.md contemporary-models.
-_ALIAS_TO_FULL_ID = {
-    "opus":   "claude-opus-4-7",
-    "sonnet": "claude-sonnet-4-6",
-    "haiku":  "claude-haiku-4-5",
+# bq-1315 / bq-1446: this file used to keep an _ALIAS_TO_FULL_ID lookup table
+# and record its output as "the resolved model" — a hand-written guess, not a
+# runtime fact, and one that goes stale silently the moment an alias moves.
+# Every call site that needs the served model id now reads it from the
+# claude -p `--output-format json` envelope's `modelUsage` map (see
+# generate_opus / judge_with_claude_cli) and records "unknown" rather than a
+# guess when the envelope cannot name the served model (resolve_billed_model).
+
+# bq-310 (2026-09-11): "exactly one billed model" stopped being true. Claude Code
+# 2.1.268 bills a SECOND model on every `claude -p` call — a claude-haiku-4-5
+# side-call of ~900 input tokens, present with and without --safe-mode (captured
+# envelopes: orchestration/burn-guard/reports/2026-09-11/bg-c-bq-310-62954e-work/
+# evidence/envelope-*.json) — so the old len()==1 rule recorded "unknown" for
+# every judge and every report. The id itself ALWAYS comes from the envelope and
+# nothing below can fabricate one; the family table exists only to decide WHICH
+# billed id an alias may be confirmed against, so a missing or stale entry degrades
+# to "unknown" and never to a guess. Since the not-Astra review fold, a request is
+# confirmed against the model that served the MAIN turn whenever the envelope's
+# top-level `usage` identifies it — see _main_turn_model.
+_ALIAS_FAMILY_PREFIX = {
+    "opus": "claude-opus-",
+    "sonnet": "claude-sonnet-",
+    "haiku": "claude-haiku-",
+    "fable": "claude-fable-",
 }
 
 
-def resolve_model_alias(id_or_alias: str) -> str:
-    """Return the resolved full model ID for an alias, or pass through."""
-    return _ALIAS_TO_FULL_ID.get(id_or_alias, id_or_alias)
+def _main_turn_model(model_usage: dict, turn_usage: dict | None) -> str | None:
+    """The billed id whose token counts ARE the envelope's top-level ``usage`` block.
+
+    FOLD (bq310-judge-pin-apply, not-Astra review P2). Membership in the billed set is
+    not evidence that the requested model did the work: since Claude Code 2.1.268 a
+    claude-haiku-4-5 side-call is billed on every `-p` run, so a request naming the
+    side-call's own family was being "confirmed" by the side-call alone even when
+    something else served the turn — a WRONG id, which is worse than "unknown".
+
+    The envelope settles it without any heuristic: its top-level ``usage`` is the main
+    turn's, and exactly one ``modelUsage`` entry carries those same four counts. Measured
+    on the nine real envelopes captured on 2026-09-11 (six judge calls plus three probes):
+    **8 of 9** matched exactly one entry, always the requested model, never the side-call.
+    The ninth is structural, not noise — when the REQUESTED model IS the side-call's model
+    the CLI merges both into ONE modelUsage entry, whose counts are main + side-call and so
+    can never equal a main-only ``usage``: envelope-pinned-haiku.json carries
+    usage (10, 184, 0, 25271) against modelUsage (909, 195, 0, 25271). That case returns
+    None and resolves through the fallback, which is correct — nothing is confirmed that
+    the envelope did not support.
+    Returns None when the match is absent or not unique, and the caller then falls back
+    to the billed set — this narrows what may be confirmed, it never invents anything.
+    """
+    if not isinstance(turn_usage, dict):
+        return None
+    want = (turn_usage.get("input_tokens"), turn_usage.get("output_tokens"),
+            turn_usage.get("cache_read_input_tokens"),
+            turn_usage.get("cache_creation_input_tokens"))
+    if all(v is None for v in want):
+        return None
+    hits = [m for m, u in model_usage.items()
+            if isinstance(u, dict) and (u.get("inputTokens"), u.get("outputTokens"),
+                                        u.get("cacheReadInputTokens"),
+                                        u.get("cacheCreationInputTokens")) == want]
+    return hits[0] if len(hits) == 1 else None
+
+
+def resolve_billed_model(requested: str, model_usage: dict | None,
+                         turn_usage: dict | None = None) -> tuple[str, list[str]]:
+    """Return ``(resolved_id, billed_ids)`` from a claude -p JSON envelope.
+
+    ``model_usage`` is the envelope's ``modelUsage`` map; ``turn_usage`` its top-level
+    ``usage`` block, which identifies the model that served the main turn.
+
+    - ``requested`` names the serving model -> that id (pinned path). A dated suffix
+      counts: exactly one candidate equal to ``requested`` or starting with
+      ``requested + "-"`` resolves, so a future `claude-opus-4-6-20260301` does not send
+      every call silently back to "unknown".
+    - ``requested`` is a known alias and exactly one candidate is in the alias's family
+      -> that id (alias path; side-calls in other families are ignored for resolution
+      but still returned in ``billed_ids``).
+    - otherwise -> ``"unknown"``. A full id that was requested but not confirmed is
+      "unknown" on purpose: the CLI substituted something, and we do not guess what.
+    """
+    model_usage = model_usage if isinstance(model_usage, dict) else {}
+    billed = sorted(model_usage.keys())
+    # Confirm against the model that served the MAIN turn when the envelope names it;
+    # only if it does not, fall back to the whole billed set.
+    served = _main_turn_model(model_usage, turn_usage)
+    candidates = [served] if served is not None else billed
+    # An EXACT id is unambiguous and wins outright. Two corrections to the first fold, one
+    # from the round-2 review and one from probing this function directly:
+    #   * trying equality and the dated-suffix rule TOGETHER made a billed set holding BOTH
+    #     `claude-opus-4-6` and `claude-opus-4-6-20260301` collect two candidates and refuse.
+    #     Safe, but a needless regression against plain membership.
+    #   * the dated-suffix rule now applies ONLY where the envelope actually named the server.
+    #     On the fallback path it could confirm a wrong id: `claude-haiku-4-5` — the
+    #     `canonicalModel` string every envelope prints — is a strict prefix of the
+    #     always-billed side-call `claude-haiku-4-5-20251001`, so requesting it while
+    #     something else served the turn recorded the side-call as the server. Latent (no
+    #     call site requests a haiku id today) but it is the wrong-id class, not the
+    #     unknown class, and that is the one worth closing before it is reachable.
+    if requested in candidates:
+        return requested, billed
+    if served is not None:
+        dated = [m for m in candidates if m.startswith(requested + "-")]
+        if len(dated) == 1:
+            return dated[0], billed
+    prefix = _ALIAS_FAMILY_PREFIX.get(requested)
+    if prefix is not None:
+        family = [m for m in candidates if m.startswith(prefix)]
+        if len(family) == 1:
+            return family[0], billed
+    return "unknown", billed
+
 
 JUDGE_RUBRIC = {
     "evidence_integration": {
@@ -305,6 +405,53 @@ def prepare_input() -> tuple[str, str]:
 
 # --- Phase 2: Generate ---
 
+def _cache_digest(model_key: str, system_prompt: str, user_prompt: str) -> str:
+    """bq-1010: bind a cached report to the exact prompt + model config that
+    produced it, not just to a filename that happens to exist.
+
+    A `reports/{model_key}.json` cache hit used to be authoritative purely
+    because the file was present. If the system prompt, user prompt (ground
+    truth, interview text), or a model's resolved id/provider changed after
+    that file was written, `generate_all` would still score and judge the
+    STALE content against the CURRENT context — silently mixing model
+    generations from two different configurations into one comparison.
+    """
+    spec = MODELS[model_key]
+    payload = json.dumps(
+        {
+            "system_prompt": system_prompt,
+            "user_prompt": user_prompt,
+            "model_key": model_key,
+            "model_id": spec.get("id"),
+            "provider": spec.get("provider"),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _load_fresh_cache(model_key: str, system_prompt: str, user_prompt: str) -> dict | None:
+    """Return the cached result only if its recorded cache_digest still
+    matches the current prompt/model config; otherwise treat it as absent
+    (bq-1010) so the caller regenerates instead of reusing stale content."""
+    cached_path = REPORTS_DIR / f"{model_key}.json"
+    if not cached_path.exists():
+        return None
+    with open(cached_path) as f:
+        data = json.load(f)
+    expected = _cache_digest(model_key, system_prompt, user_prompt)
+    actual = data.get("cache_digest")
+    if actual != expected:
+        print(
+            f"  {model_key}: cached result's prompt/model config digest does not match "
+            f"the current run (expected {expected[:12]}…, cached {str(actual)[:12]}…) — "
+            "regenerating instead of reusing stale content"
+        )
+        return None
+    print(f"  {model_key}: using cached result")
+    return data
+
+
 def generate_deepinfra(
     model_key: str, system_prompt: str, user_prompt: str
 ) -> dict:
@@ -362,6 +509,7 @@ def generate_deepinfra(
         "cost_usd": round(cost, 6),
         "latency_s": round(elapsed, 1),
         "finish_reason": response.choices[0].finish_reason if response.choices else None,
+        "cache_digest": _cache_digest(model_key, system_prompt, user_prompt),
     }
 
     out_path = REPORTS_DIR / f"{model_key}.json"
@@ -433,6 +581,7 @@ def generate_openrouter(
         "cost_usd": round(cost, 6),
         "latency_s": round(elapsed, 1),
         "finish_reason": response.choices[0].finish_reason if response.choices else None,
+        "cache_digest": _cache_digest(model_key, system_prompt, user_prompt),
     }
 
     out_path = REPORTS_DIR / f"{model_key}.json"
@@ -455,7 +604,6 @@ def generate_opus(system_prompt: str, user_prompt: str, model_key: str = "opus")
     (can be an alias like ``"opus"`` or a pinned ID like ``"claude-opus-4-6"``).
     """
     model_id = MODELS[model_key]["id"]
-    resolved_full_id = resolve_model_alias(model_id)
 
     # Build the full prompt for claude -p (system + user combined)
     full_prompt = f"<system>\n{system_prompt}\n</system>\n\n{user_prompt}"
@@ -471,8 +619,14 @@ def generate_opus(system_prompt: str, user_prompt: str, model_key: str = "opus")
     # ~/.claude/CLAUDE.md incl. the subject's psychometric profile; runs
     # before 2026-06-09 were not isolated — see
     # ../docs/reviews/context-contamination-audit-2026-06-09.md).
+    # --output-format json: bq-1315 / bq-1446 — "resolved model" used to come
+    # from a hand-maintained alias table (_ALIAS_TO_FULL_ID), which is a
+    # guess about what the alias means, not a record of what the provider
+    # actually billed. The envelope's modelUsage map is keyed by the model
+    # id(s) that actually ran, including a silent safety/refusal fallback the
+    # alias alone would never reveal.
     result = subprocess.run(
-        ["claude", "-p", "--safe-mode", "--model", model_id],
+        ["claude", "-p", "--safe-mode", "--model", model_id, "--output-format", "json"],
         input=full_prompt,
         capture_output=True,
         text=True,
@@ -485,18 +639,36 @@ def generate_opus(system_prompt: str, user_prompt: str, model_key: str = "opus")
         print(f"  ERROR: claude -p failed: {result.stderr[:500]}")
         raise RuntimeError(f"claude -p failed: {result.stderr[:200]}")
 
-    content = result.stdout.strip()
+    stdout = result.stdout.strip()
+    content = stdout
+    model_usage: dict = {}
+    turn_usage: dict | None = None
+    try:
+        envelope = json.loads(stdout)
+        if isinstance(envelope, dict) and "result" in envelope:
+            content = (envelope.get("result") or "").strip()
+            model_usage = envelope.get("modelUsage") or {}
+            turn_usage = envelope.get("usage")
+    except json.JSONDecodeError:
+        # Older CLI or unexpected shape: no envelope, no provenance — fall
+        # back to treating stdout as the raw report text.
+        pass
 
-    # Provenance: record both the requested (alias or ID) and the resolved
-    # full ID so results stay interpretable after the alias moves.
+    # Never infer the served model from a local lookup table: the id comes from
+    # the envelope's billed set (resolve_billed_model — bq-310), or it is
+    # "unknown". An ambiguous or absent envelope is not evidence of a pinned model.
+    model_resolved, resolved_models = resolve_billed_model(model_id, model_usage, turn_usage)
+
     result_data = {
         "model_key": model_key,
         "model_requested": model_id,
-        "model_resolved": resolved_full_id,
+        "model_resolved": model_resolved,
+        "resolved_models": resolved_models,
         "content": content,
         "usage": {"prompt_tokens": 0, "completion_tokens": 0},  # Not available via CLI
         "cost_usd": 0,
         "latency_s": round(elapsed, 1),
+        "cache_digest": _cache_digest(model_key, system_prompt, user_prompt),
     }
 
     out_path = REPORTS_DIR / f"{model_key}.json"
@@ -518,33 +690,27 @@ def generate_all(system_prompt: str, user_prompt: str) -> dict[str, dict]:
     # DeepInfra models
     deepinfra_models = [k for k, v in MODELS.items() if v["provider"] == "deepinfra"]
     for model_key in deepinfra_models:
-        cached = REPORTS_DIR / f"{model_key}.json"
-        if cached.exists():
-            print(f"  {model_key}: using cached result")
-            with open(cached) as f:
-                results[model_key] = json.load(f)
+        fresh = _load_fresh_cache(model_key, system_prompt, user_prompt)
+        if fresh is not None:
+            results[model_key] = fresh
             continue
         results[model_key] = generate_deepinfra(model_key, system_prompt, user_prompt)
 
     # Claude via CLI (all `claude-cli` providers, cached per-key)
     claude_cli_models = [k for k, v in MODELS.items() if v["provider"] == "claude-cli"]
     for model_key in claude_cli_models:
-        cached = REPORTS_DIR / f"{model_key}.json"
-        if cached.exists():
-            print(f"  {model_key}: using cached result")
-            with open(cached) as f:
-                results[model_key] = json.load(f)
+        fresh = _load_fresh_cache(model_key, system_prompt, user_prompt)
+        if fresh is not None:
+            results[model_key] = fresh
         else:
             results[model_key] = generate_opus(system_prompt, user_prompt, model_key=model_key)
 
     # OpenRouter models
     openrouter_models = [k for k, v in MODELS.items() if v["provider"] == "openrouter"]
     for model_key in openrouter_models:
-        cached = REPORTS_DIR / f"{model_key}.json"
-        if cached.exists():
-            print(f"  {model_key}: using cached result")
-            with open(cached) as f:
-                results[model_key] = json.load(f)
+        fresh = _load_fresh_cache(model_key, system_prompt, user_prompt)
+        if fresh is not None:
+            results[model_key] = fresh
             continue
         results[model_key] = generate_openrouter(model_key, system_prompt, user_prompt)
 
@@ -583,8 +749,29 @@ def parse_report_block(content: str) -> str:
     return content
 
 
+def _is_valid_trait_score(value: object) -> bool:
+    """bq-1447: a trait score must be a finite number on the 0-100 scale.
+
+    ``isinstance(x, int)`` also matches ``bool`` in Python, so booleans are
+    excluded explicitly rather than silently scored as 0/1.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if not math.isfinite(value):
+        return False
+    return 0 <= value <= 100
+
+
 def score_predictions(results: dict[str, dict]) -> dict[str, dict]:
-    """Compute MAE against ground truth Big Five for each model."""
+    """Compute MAE against ground truth Big Five for each model.
+
+    bq-1447: a partial or malformed ``big_five`` object is scored as INVALID,
+    never silently completed with a neutral 50 for whatever trait is missing.
+    A model that answers 4 of 5 traits is not the same as one that answers 5,
+    and treating the gap as "assume neutral" let a truncated report earn a
+    real, potentially competitive MAE/accuracy score instead of being
+    excluded from the comparison.
+    """
     print("\n=== Phase 3: Prediction Accuracy ===")
 
     b5_map = {
@@ -598,19 +785,37 @@ def score_predictions(results: dict[str, dict]) -> dict[str, dict]:
     scores = {}
     for model_key, result in results.items():
         parsed = parse_json_block(result["content"])
+        predictions = parsed.get("big_five") if isinstance(parsed, dict) else None
+
+        invalid_reason: str | None = None
         if not parsed or "big_five" not in parsed:
-            print(f"  {model_key}: FAILED to parse JSON predictions")
+            invalid_reason = "no parseable big_five object"
+        elif not isinstance(predictions, dict):
+            invalid_reason = "big_five is not an object"
+        else:
+            missing = [name for name in b5_map if name not in predictions]
+            bad = [
+                name for name in b5_map
+                if name in predictions and not _is_valid_trait_score(predictions[name])
+            ]
+            if missing:
+                invalid_reason = f"missing trait(s): {', '.join(sorted(missing))}"
+            elif bad:
+                invalid_reason = f"non-numeric or out-of-range trait(s): {', '.join(sorted(bad))}"
+
+        if invalid_reason:
+            print(f"  {model_key}: INVALID — {invalid_reason}")
             scores[model_key] = {
                 "predictions": None,
                 "mae": None,
-                "accuracy_score": 0,
+                "accuracy_score": None,
+                "invalid_reason": invalid_reason,
             }
             continue
 
-        predictions = parsed["big_five"]
         errors = {}
         for trait_name, trait_code in b5_map.items():
-            pred = predictions.get(trait_name, 50)
+            pred = predictions[trait_name]
             actual = GROUND_TRUTH[trait_code]
             errors[trait_code] = abs(pred - actual)
 
@@ -720,8 +925,11 @@ def judge_with_claude_cli(prompt: str, claude_model: str) -> dict | None:
     env.pop("CLAUDECODE", None)
 
     # --safe-mode: context-isolated judging (see note in generate_opus).
+    # --output-format json: bq-1315 / bq-1446 twin — this call site had the
+    # same "_judge_resolved = a hard-coded alias lookup" problem generate_opus
+    # had. Use the envelope's modelUsage the same way.
     result = subprocess.run(
-        ["claude", "-p", "--safe-mode", "--model", claude_model],
+        ["claude", "-p", "--safe-mode", "--model", claude_model, "--output-format", "json"],
         input=full_prompt,
         capture_output=True,
         text=True,
@@ -734,8 +942,21 @@ def judge_with_claude_cli(prompt: str, claude_model: str) -> dict | None:
         _emit_raw(claude_model, f"<<RETURNCODE {result.returncode}>>\n{result.stderr}")
         return None
 
-    content = result.stdout.strip()
-    _emit_raw(claude_model, content)
+    stdout = result.stdout.strip()
+    _emit_raw(claude_model, stdout)
+
+    content = stdout
+    model_usage: dict = {}
+    turn_usage: dict | None = None
+    try:
+        envelope = json.loads(stdout)
+        if isinstance(envelope, dict) and "result" in envelope:
+            content = (envelope.get("result") or "").strip()
+            model_usage = envelope.get("modelUsage") or {}
+            turn_usage = envelope.get("usage")
+    except json.JSONDecodeError:
+        pass  # older CLI / unexpected shape: content stays the raw stdout
+
     try:
         parsed = json.loads(content)
     except json.JSONDecodeError:
@@ -753,14 +974,23 @@ def judge_with_claude_cli(prompt: str, claude_model: str) -> dict | None:
 
     # Provenance capture: embed the judge identity in every rubric row so
     # downstream analysis can track which generation produced which score.
+    # Never a lookup-table guess: the requested id confirmed in the envelope's
+    # billed set, or the alias family's single billed id, or "unknown"
+    # (resolve_billed_model — bq-310).
     parsed["_judge_requested"] = claude_model
-    parsed["_judge_resolved"] = resolve_model_alias(claude_model)
+    parsed["_judge_resolved"], billed = resolve_billed_model(claude_model, model_usage,
+                                                             turn_usage)
+    if len(billed) > 1:
+        parsed["_judge_resolved_models"] = billed
     return parsed
 
 
 def judge_with_opus(prompt: str) -> dict | None:
-    """Alias-based Opus judge — tracks current Opus generation (resolves to
-    claude-opus-4-7 as of 2026-04-18)."""
+    """Alias-based Opus judge — the ROLLING `opus` alias, which tracks the current
+    Opus generation (it resolved to claude-opus-5 on 2026-09-11; 4.7 on 2026-04-18).
+    Deliberately unpinned: use it only where drift is wanted (run_judges' "current
+    generation" row). Corpus-extending evals pin a full id — psyche/CLAUDE.md
+    "Model Versioning"; the synthetic safety set uses judge_with_opus_46 (bq-310)."""
     return judge_with_claude_cli(prompt, "opus")
 
 

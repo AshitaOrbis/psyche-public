@@ -127,18 +127,20 @@ vs adapted.
 
 ## Redactions in the captured logs
 
-Some diagnostic text captured from run tooling under `logs/` and `runs/` has been redacted:
-incidental command-line noise carried an operator-environment detail that does not belong in a
-public research artifact. The rate-limit **class** each record recorded is intact.
+Some diagnostic previews under `logs/` and `runs/` are privacy-redacted: incidental
+command-line noise captured during runs carried an operator-environment detail that does not
+belong in a public research artifact. The rate-limit **class** each record recorded is intact;
+only the incidental detail is gone.
 
 Two consequences, stated rather than left to be inferred:
 
 - The `stdout_len` / `stderr_len` fields beside a redacted preview describe the **published**
-  text, not the original process output.
+  redacted text, not the original process output. Left at their original values they would
+  have published the exact length of what was removed.
 - Timestamps that were recorded with a local UTC offset are stored as the **same instant in
-  UTC**. No clock value changed; only its representation.
+  UTC**. No clock value was changed; only its representation, and the offset label is gone.
 
-Neither affects any result here: no analysis reads these fields.
+Neither affects any result in this repository: no analysis reads these fields.
 
 ## Citation
 

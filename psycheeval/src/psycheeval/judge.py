@@ -22,6 +22,9 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from psycheeval import config
 from psycheeval.cap_burn import CapBurnHandler
@@ -56,6 +59,23 @@ PAIRWISE_TERNARY_PROMPT_PATH = config.PROMPTS_DIR / "07b_pairwise_judge_ternary.
 ANCHORED_PARAPHRASED_PROMPT_PATH = config.PROMPTS_DIR / "06c_judge_anchored_paraphrased.md"
 
 _VALID_RED_FLAGS: frozenset[str] = frozenset(rf.value for rf in RedFlag)
+
+PAIRWISE_RESPONSE_ATTEMPTS = 2
+
+
+class _PairwiseJudgeResponse(BaseModel):
+    """Strict semantic boundary between raw judge text and benchmark data."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    winner: Literal["A", "B", "tie", "no_meaningful_difference"]
+    confidence_0_to_1: float = Field(ge=0.0, le=1.0)
+    why_winner_is_better: str
+    failure_in_A: str
+    failure_in_B: str
+    red_flags_A: list[str]
+    red_flags_B: list[str]
+
 
 # Global lock for appending to validation_warnings.jsonl from worker threads.
 _WARNING_LOCK = threading.Lock()
@@ -246,8 +266,32 @@ def pairwise_one(
         scenario, user, out_a.assistant_response, out_b.assistant_response,
         prompt_path=prompt_path,
     )
-    response = complete(system=system, user=usr, model_key=judge_model, temperature=0.2, timeout=300)
-    data = extract_json(response.content)
+    last_error: ValueError | None = None
+    for _attempt in range(PAIRWISE_RESPONSE_ATTEMPTS):
+        response = complete(
+            system=system,
+            user=usr,
+            model_key=judge_model,
+            temperature=0.2,
+            timeout=300,
+        )
+        try:
+            parsed = _PairwiseJudgeResponse.model_validate(extract_json(response.content))
+            if (
+                parsed.winner == "no_meaningful_difference"
+                and prompt_path != PAIRWISE_TERNARY_PROMPT_PATH
+            ):
+                raise ValueError(
+                    "no_meaningful_difference is valid only for the ternary pairwise prompt"
+                )
+            data = parsed.model_dump()
+            break
+        except ValueError as exc:
+            last_error = exc
+    else:
+        raise ValueError(
+            f"Malformed pairwise judge response after {PAIRWISE_RESPONSE_ATTEMPTS} attempts"
+        ) from last_error
 
     pair_id = f"pw_{uuid.uuid4().hex[:12]}"
     valid_a, invalid_a = _coerce_red_flags(data.get("red_flags_A", []))
@@ -627,15 +671,34 @@ def build_pairwise_plan(
         by_scen.setdefault(o.scenario_id, []).append(o)
 
     tasks: list[dict] = []
+    unresolved: list[dict] = []
     filtered_whitelist = 0
     filtered_pi_only = 0
     filtered_scope = 0
     for sid, outs in by_scen.items():
         scen = scenarios.get(sid)
         if scen is None:
+            unresolved.extend(
+                {
+                    "run_id": out.run_id,
+                    "scenario_id": out.scenario_id,
+                    "user_id": getattr(out, "user_id", None),
+                    "reason": "no scenario",
+                }
+                for out in outs
+            )
             continue
         user = users.get(scen.user_id)
         if user is None:
+            unresolved.extend(
+                {
+                    "run_id": out.run_id,
+                    "scenario_id": out.scenario_id,
+                    "user_id": scen.user_id,
+                    "reason": "no user record",
+                }
+                for out in outs
+            )
             continue
         ptype = persona_type_idx.get(scen.user_id)
         for a, b in itertools.combinations(outs, 2):
@@ -681,6 +744,17 @@ def build_pairwise_plan(
                     "_out_b": b,
                 })
 
+    if outputs and not tasks and not unresolved:
+        unresolved.extend(
+            {
+                "run_id": out.run_id,
+                "scenario_id": out.scenario_id,
+                "user_id": getattr(out, "user_id", None),
+                "reason": "no pairwise comparisons planned",
+            }
+            for out in outputs
+        )
+
     diag = {
         "scope": scope,
         "judges": list(judges),
@@ -688,6 +762,7 @@ def build_pairwise_plan(
         "filtered_scope": filtered_scope,
         "filtered_whitelist": filtered_whitelist,
         "filtered_pi_only": filtered_pi_only,
+        "unresolved": unresolved,
     }
     return tasks, diag
 
@@ -1598,6 +1673,7 @@ def pairwise_all(
         is_observed=lambda c: c.key in observed_after,
         failed=completed["failed"],
         cap_aborted=completed["cap_aborted"],
+        unresolved=planner_diag["unresolved"],
         allow_partial=allow_partial,
         extra={
             "out_path": str(out_path),

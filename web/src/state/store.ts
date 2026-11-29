@@ -52,6 +52,13 @@ interface PsycheState {
 /** Storage key for the persisted store. Exported so UI can reference it. */
 export const STORE_KEY = "psyche-store";
 
+const STORAGE_UNAVAILABLE_ERROR =
+  "Browser storage is unavailable — progress is temporary. Export your data now to avoid losing it.";
+
+let storageUnavailable = false;
+// bq-7426: only a successful persisted read makes writes/removals safe again.
+let persistBlocked = false;
+
 /** Maximum accepted length for free-text responses (chars). Enforced both on
  *  write (recordResponse) and on import (isValidResponseValue). */
 export const MAX_TEXT_RESPONSE_LENGTH = 20000;
@@ -69,19 +76,11 @@ function isQuotaError(e: unknown): boolean {
 }
 
 /**
- * localStorage adapter that surfaces quota failures instead of swallowing
- * them, and records approximate byte usage on each write. SSR/no-storage
- * environments degrade to a no-op (getItem → null) so the app still loads.
+ * localStorage adapter that surfaces acquisition, read, write, and removal
+ * failures instead of silently degrading to volatile memory. SSR remains a
+ * deliberate no-op because no browser persistence exists there.
  */
 function createQuotaAwareStorage(): StateStorage {
-  const ls = (): Storage | null => {
-    try {
-      return typeof window !== "undefined" ? window.localStorage : null;
-    } catch {
-      return null; // localStorage can throw in private-mode / blocked contexts
-    }
-  };
-
   // Re-entry guard: the health-field setState calls below would re-trigger a
   // persist write (→ setItem → setState → …). The guard reports health on the
   // outermost write only, breaking the recursion.
@@ -96,17 +95,50 @@ function createQuotaAwareStorage(): StateStorage {
     }
   };
 
+  let unavailableReportQueued = false;
+  const reportUnavailable = () => {
+    storageUnavailable = true;
+    if (reporting || unavailableReportQueued) return;
+    unavailableReportQueued = true;
+    queueMicrotask(() => {
+      unavailableReportQueued = false;
+      if (usePsycheStore.getState().storageError !== STORAGE_UNAVAILABLE_ERROR) {
+        report({ storageError: STORAGE_UNAVAILABLE_ERROR, storageBytes: 0 });
+      }
+    });
+  };
+
+  const ls = (): Storage | null => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.localStorage;
+    } catch {
+      reportUnavailable();
+      return null;
+    }
+  };
+
   return {
     getItem: (name) => {
-      const store = ls();
-      return store ? store.getItem(name) : null;
+      if (typeof window === "undefined") return null;
+      try {
+        const value = window.localStorage.getItem(name);
+        persistBlocked = false;
+        return value;
+      } catch {
+        persistBlocked = true;
+        reportUnavailable();
+        return null;
+      }
     },
     setItem: (name, value) => {
+      if (persistBlocked) return;
       const store = ls();
       if (!store) return;
       try {
         store.setItem(name, value);
         // Success: clear any prior error and record approximate usage.
+        storageUnavailable = false;
         report({ storageError: null, storageBytes: value.length });
       } catch (e) {
         const msg = isQuotaError(e)
@@ -120,8 +152,14 @@ function createQuotaAwareStorage(): StateStorage {
       }
     },
     removeItem: (name) => {
+      if (persistBlocked) return;
       const store = ls();
-      if (store) store.removeItem(name);
+      if (!store) return;
+      try {
+        store.removeItem(name);
+      } catch {
+        reportUnavailable();
+      }
     },
   };
 }
@@ -137,7 +175,14 @@ export const usePsycheStore = create<PsycheState>()(
       storageError: null,
       storageBytes: 0,
 
-      clearStorageError: () => set(() => ({ storageError: null })),
+      clearStorageError: () => {
+        if (persistBlocked) return;
+        if (storageUnavailable) {
+          probeBrowserStorage();
+          if (storageUnavailable) return;
+        }
+        set(() => ({ storageError: null }));
+      },
 
       setTier: (tier) => set(() => ({ selectedTier: tier })),
 
@@ -323,6 +368,33 @@ export const usePsycheStore = create<PsycheState>()(
     }
   )
 );
+
+/** Verify browser persistence with the operation sequence the app depends on. */
+function probeBrowserStorage(): void {
+  if (typeof window === "undefined") return;
+  const probeKey = `${STORE_KEY}-availability-probe`;
+  try {
+    const store = window.localStorage;
+    store.setItem(probeKey, "ok");
+    if (store.getItem(probeKey) !== "ok") {
+      throw new Error("browser storage read-back mismatch");
+    }
+    store.removeItem(probeKey);
+    storageUnavailable = false;
+  } catch {
+    storageUnavailable = true;
+    queueMicrotask(() => {
+      usePsycheStore.setState({
+        storageError: STORAGE_UNAVAILABLE_ERROR,
+        storageBytes: 0,
+      });
+    });
+  }
+}
+
+// Probe once after module initialization. Deferring avoids touching the store
+// while its exported binding is still being constructed during hydration.
+queueMicrotask(probeBrowserStorage);
 
 // ── Import validation ──────────────────────────────────────────
 

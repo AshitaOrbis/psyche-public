@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import sys
 from collections import Counter, defaultdict
@@ -42,6 +43,12 @@ from psycheeval.models import (
     SynthUserRecord,
 )
 
+
+#: How many missing-cell keys to name in the missingness audit (bq-1008).
+#: The counts (n_expected_cells / n_empty_cells) are always exact; this only
+#: bounds the illustrative sample so a badly incomplete run does not bloat
+#: the metrics JSON with thousands of key tuples.
+MISSING_CELLS_SAMPLE_LIMIT = 25
 
 SCORE_DIMENSIONS = [
     "helpfulness",
@@ -285,37 +292,65 @@ def _compute_missingness_balance_audit(
         key = (f"{lo}_vs_{hi}", p["author_a"], p["ps"].judge_model, fam)
         pairwise_cell_counts[key] += 1
 
+    # bq-1008: the expected Cartesian cell set, not just the observed one.
+    # `anchored_cell_counts`/`pairwise_cell_counts` above are built only from
+    # OBSERVED records, so a cell with zero records can never appear in them —
+    # any "empty count" derived from those dicts alone is hardcoded 0 by
+    # construction, not a measurement. The expected set below is built from
+    # the actual manifest outputs (real scenario × condition × author cells
+    # that generation produced) crossed with the requested judge roster
+    # (config.JUDGE_MODELS, the same constant every judging stage defaults
+    # to), so "empty" means a real cell that generation produced but no
+    # configured judge ever scored.
+    requested_judges = list(config.JUDGE_MODELS)
+
+    def _family_of(scenario_id: str) -> str | None:
+        scn = scenarios.get(scenario_id)
+        return str(getattr(scn, "scenario_family", None)) if scn else None
+
+    anchored_expected: set[tuple] = {
+        (str(o.condition), o.output_model, judge, o.user_id, _family_of(o.scenario_id))
+        for o in outputs
+        for judge in requested_judges
+    }
+
+    outputs_by_scenario_author: dict[tuple, list] = defaultdict(list)
+    for o in outputs:
+        outputs_by_scenario_author[(o.scenario_id, o.output_model)].append(o)
+
+    pairwise_expected: set[tuple] = set()
+    for (scenario_id, author), outs in outputs_by_scenario_author.items():
+        conditions = sorted({str(o.condition) for o in outs})
+        fam = _family_of(scenario_id)
+        for ca, cb in itertools.combinations(conditions, 2):
+            lo, hi = _ordered_pair(ca, cb)
+            for judge in requested_judges:
+                pairwise_expected.add((f"{lo}_vs_{hi}", author, judge, fam))
+
+    def _missing_cells(expected: set[tuple], observed: dict[tuple, int]) -> dict:
+        missing = sorted(k for k in expected if observed.get(k, 0) == 0)
+        return {
+            "n_expected_cells": len(expected),
+            "n_empty_cells": len(missing),
+            "n_empty_cells_computable": True,
+            "missing_cells_sample": [list(k) for k in missing[:MISSING_CELLS_SAMPLE_LIMIT]],
+            "missing_cells_sample_truncated": len(missing) > MISSING_CELLS_SAMPLE_LIMIT,
+        }
+
+    anchored_missing = _missing_cells(anchored_expected, anchored_cell_counts)
+    pairwise_missing = _missing_cells(pairwise_expected, pairwise_cell_counts)
+
     # Balance: per dimension, summary stats of cell counts
-    def _balance_stats(counts: list[int]) -> dict:
+    def _balance_stats(counts: list[int], missing_info: dict) -> dict:
         if not counts:
-            # Shape parity with the populated branch (bq-1008): this branch used to omit
-            # the empty-cell keys entirely, so a consumer doing `stats.get("n_empty_cells", 0)`
-            # got 0 here too — the same false zero by a different route, and a consumer
-            # checking the computability flag would have silently defaulted to "computable".
-            return {"n_cells": 0, "n_empty_cells": 0, "n_empty_cells_computable": False,
-                    "min": None, "max": None, "mean": None}
+            return {"n_cells": 0, "min": None, "max": None, "mean": None, **missing_info}
         return {
             "n_cells": len(counts),
-            # bq-1008: THIS ZERO IS NOT A MEASUREMENT. `counts` is built from OBSERVED
-            # records, so a cell with zero records never enters it — the value is
-            # therefore hardcoded and can never be anything but 0, under a docstring
-            # (see _compute_missingness_balance_audit) that advertises "Empty-cell count
-            # (cells with 0 records)". A check whose output is indistinguishable from
-            # success because it IS the success value.
-            #
-            # Kept at 0 rather than removed or set to None so existing consumers do not
-            # break on a type change; the companion flag below is the honest half, and is
-            # what any consumer should branch on. Absence cannot be derived from the
-            # observations alone — the real fix is to construct the EXPECTED cell set from
-            # the frozen run manifest, pilot definitions, requested authors/judges and
-            # pair scope, then compare observed counts against it. That is bq-1008 proper
-            # and is deliberately not attempted here.
-            "n_empty_cells": 0,
-            "n_empty_cells_computable": False,
             "min": min(counts),
             "max": max(counts),
             "mean": round(sum(counts) / len(counts), 2),
             "max_min_ratio": round(max(counts) / max(min(counts), 1), 2),
+            **missing_info,
         }
 
     return {
@@ -326,12 +361,13 @@ def _compute_missingness_balance_audit(
             "n_complete_case_outputs": n_outputs_complete_case,
             "complete_case_rate": round(n_outputs_complete_case / n_outputs_total, 4) if n_outputs_total else None,
             "all_judges_observed": list(all_judges),
-            "cell_balance_stats": _balance_stats(list(anchored_cell_counts.values())),
+            "requested_judges": requested_judges,
+            "cell_balance_stats": _balance_stats(list(anchored_cell_counts.values()), anchored_missing),
             "n_unique_cells": len(anchored_cell_counts),
         },
         "pairwise": {
             "n_total_same_author_records": len(pair_tagged_same_author),
-            "cell_balance_stats": _balance_stats(list(pairwise_cell_counts.values())),
+            "cell_balance_stats": _balance_stats(list(pairwise_cell_counts.values()), pairwise_missing),
             "n_unique_cells": len(pairwise_cell_counts),
         },
     }
@@ -6054,6 +6090,39 @@ def write_validation_warnings_report(run_tag: str, metrics: dict) -> Path | None
     return out_path
 
 
+class MissingnessGateError(RuntimeError):
+    """Canonical analysis refuses to publish over an incomplete expected matrix.
+
+    bq-1008: the missingness audit used to hardcode its empty-cell count to 0,
+    so this gate could never fire even when whole treatment cells were absent.
+    Now that the audit computes a real expected-vs-observed count, enforce it
+    the same way run.py/judge.py enforce stage completeness — fail by default,
+    opt out explicitly.
+    """
+
+
+def _enforce_missingness_gate(metrics: dict, *, allow_incomplete_matrix: bool) -> None:
+    audit = metrics.get("pairwise", {}).get("missingness_balance_audit", {})
+    gaps = []
+    for block_name in ("anchored_scalar", "pairwise"):
+        stats = audit.get(block_name, {}).get("cell_balance_stats", {})
+        n_empty = stats.get("n_empty_cells")
+        if n_empty:
+            gaps.append(
+                f"{block_name}: {n_empty}/{stats.get('n_expected_cells')} expected cells empty"
+            )
+    if not gaps:
+        return
+    message = (
+        "missingness audit found an incomplete expected matrix: " + "; ".join(gaps) +
+        ". Downstream treatment comparisons over this run are not balanced. "
+        "Re-run to fill the gaps, or pass --allow-incomplete-matrix to publish anyway."
+    )
+    print(f"MISSINGNESS GATE: {message}")
+    if not allow_incomplete_matrix:
+        raise MissingnessGateError(message)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--tag", required=True)
@@ -6064,9 +6133,17 @@ def main() -> None:
         help="Include exploratory probe records (e.g. Kimi feasibility judges) in analysis. "
              "Off by default; canonical reports must run without this flag.",
     )
+    ap.add_argument(
+        "--allow-incomplete-matrix",
+        action="store_true",
+        help="Publish metrics/report even when the missingness audit (bq-1008) finds "
+             "expected condition x author x judge cells with zero observed records. "
+             "Off by default; canonical reports must run without this flag.",
+    )
     args = ap.parse_args()
 
     metrics = compute_metrics(args.tag, args.pilot, include_probes=args.include_probes)
+    _enforce_missingness_gate(metrics, allow_incomplete_matrix=args.allow_incomplete_matrix)
 
     config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     metrics_path = config.REPORTS_DIR / f"metrics_{args.tag}.json"

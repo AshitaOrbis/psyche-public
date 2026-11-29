@@ -52,21 +52,16 @@ const TIER_DEFS: Record<Tier, TierDef> = {
     },
   },
   heavy: {
-    // CAT instruments (cat-big5, cat-hexaco) are included here but require
-    // validated IRT item banks before use. The adaptive runner HARD-BLOCKS
-    // administration when the bank fails validation (placeholder item text,
-    // invalid GRM parameters) — the shipped synthetic banks will not run.
-    // See cat-controller.ts validateCATBankOrThrow() and BACKLOG.md #CAT.
+    // CAT instruments stay out of every selectable tier until calibrated IRT
+    // banks pass validation. The modules remain registered only so an existing
+    // local backup can still be inspected/imported.
     instruments: [
-      "phq9-gad7",
       "ipip-neo-120",
       "hexaco-200",
       "grit-o",
       "bpns-21",
       "levenson-ipc-24",
       "snyder-sm-25",
-      "cat-big5",
-      "cat-hexaco",
       "aot-13",
       "ius-12",
       "scs-26",
@@ -84,11 +79,6 @@ const TIER_DEFS: Record<Tier, TierDef> = {
       "bpns-9": "bpns-21",
       "loc-ie4": "levenson-ipc-24",
       "self-monitoring-18": "snyder-sm-25",
-      // The public site administers PHQ-8; the private research battery keeps the
-      // full PHQ-9 (owner ruling q-psyche-phq9-drop = A, 2026-08-11). This swap is
-      // the ONLY place that split lives — see the mirror note in phq8-gad7.ts. Do
-      // not "fix" it by editing the instrument in one tree; the sync would revert it.
-      "phq8-gad7": "phq9-gad7",
     },
   },
 };
@@ -127,14 +117,14 @@ export function getInstrumentsForTier(tier: Tier): string[] {
 export const TIER_META: Record<Tier, { label: string; estimatedItems: string; estimatedTime: string }> = {
   lite: { label: "Lite", estimatedItems: "~260 items", estimatedTime: "~35 min" },
   standard: { label: "Standard", estimatedItems: "~590 items", estimatedTime: "~80 min" },
-  heavy: { label: "Heavy", estimatedItems: "~1,130+ items", estimatedTime: "~160 min" },
+  heavy: { label: "Heavy", estimatedItems: "~1,070 items", estimatedTime: "~150 min" },
 };
 
 /** Instrument category groupings for display */
 export const INSTRUMENT_CATEGORIES: { name: string; instrumentIds: string[] }[] = [
   { name: "Personality", instrumentIds: ["ipip-neo-60", "ipip-neo-120", "ipip-neo-300", "hexaco-60", "hexaco-200", "cat-big5", "cat-hexaco"] },
   { name: "Cognitive", instrumentIds: ["crt-7", "ncs-18", "aot-13", "dweck-itis"] },
-  { name: "Wellbeing", instrumentIds: ["phq8-gad7", "phq9-gad7", "rosenberg", "swls", "scs-26", "maas"] },
+  { name: "Wellbeing", instrumentIds: ["phq8-gad7", "rosenberg", "swls", "scs-26", "maas"] },
   { name: "Interpersonal", instrumentIds: ["ecr-r", "iri-28", "self-monitoring-18", "snyder-sm-25", "authenticity"] },
   { name: "Self-Regulation", instrumentIds: ["erq-10", "tangney-scs", "aaq-ii", "frost-mps"] },
   { name: "Motivation", instrumentIds: ["grit-s", "grit-o", "bpns-9", "bpns-21", "loc-ie4", "levenson-ipc-24", "riasec-48", "cei-ii"] },

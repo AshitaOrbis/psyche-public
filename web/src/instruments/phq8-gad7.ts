@@ -30,9 +30,19 @@ import { registerInstrument } from "./registry";
  * MIRROR NOTE: `applications/ashitaorbis/tier-3-nextjs/src/lib/psyche-src/` is a
  * generated copy of this directory (`scripts/sync-psyche.mjs`, runs on build),
  * and tier-2 symlinks this package directly — so both public tiers get whatever
- * is here. The public/private split lives in `tiers.ts`, NOT in divergent copies
- * of this file: lite ships `phq8-gad7`, heavy replaces it with `phq9-gad7`.
- * Keep it that way; a divergent copy would be silently reverted by the next sync.
+ * is here.
+ *
+ * bq-1373 correction: every public tier, including Heavy, ships `phq8-gad7` —
+ * there is no tier that swaps it for the full `phq9-gad7`. `init.ts` (the
+ * initializer `App.tsx` — the public entry point — imports) never imports
+ * `phq9-gad7` at all, so its module, instrument ID, and item text cannot reach
+ * the production bundle no matter which tier is selected. The full PHQ-9 is
+ * registered ONLY by the private research driver
+ * (`experiments/ai-assessment/run.ts`), which imports `phq9-gad7` directly and
+ * is never bundled into the public web app. Do not reintroduce a tier-level
+ * swap back to `phq9-gad7` here or in `tiers.ts` — that is the exact
+ * regression bq-1373 corrected (the public Heavy tier was administering the
+ * suicidal-ideation item this file exists to keep out of the public build).
  */
 
 const PHQ8_ITEMS = [

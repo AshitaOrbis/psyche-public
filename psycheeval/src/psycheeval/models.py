@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # --- Enums -------------------------------------------------------------------
@@ -373,11 +373,39 @@ class SynthUserRecord(LenientModel):
     caricature_risk_note: str | None = None
 
 
+def profile_text_is_blank(text: object) -> bool:
+    """True when treatment text carries nothing once whitespace is stripped.
+
+    One definition, shared by the model validator below and by the dispatch-time
+    guard in run.py, so the two can never disagree about what "blank" means.
+    """
+    return not isinstance(text, str) or not text.strip()
+
+
 class ProfileConditionText(BaseModel):
+    """Profile text for one treatment condition.
+
+    A populated object must carry text (bq-2024). Empty or whitespace-only
+    ``profile_text`` renders exactly like the C0 no-profile control while the row
+    keeps its treatment label, so it is rejected wherever the object is built or
+    read: the profile compiler, the prepare scripts and every JSONL load. A
+    condition that does not apply is expressed by leaving its field ``None``.
+    """
+
     model_config = ConfigDict(extra="ignore")
     profile_text: str
     confidence_notes: str = ""
     source_limitations: str | None = None
+
+    @field_validator("profile_text")
+    @classmethod
+    def _profile_text_not_blank(cls, value: str) -> str:
+        if profile_text_is_blank(value):
+            raise ValueError(
+                "profile_text is blank; a populated treatment condition must carry "
+                "profile text (leave the condition unset instead)"
+            )
+        return value
 
 
 class ProfileConditions(BaseModel):

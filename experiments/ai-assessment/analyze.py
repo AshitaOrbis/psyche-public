@@ -229,12 +229,14 @@ def main():
         print(f"\n  {inst_name}:")
 
         rows = []
+        left_out = []  # bq-7213: name every subject this table leaves out, never drop one silently
         for model in all_results:
             scores = get_instrument_scores(model, inst_id)
+            label = model["model"] + (" (partial)" if model.get("partialArm") else "")
             if not scores:
+                left_out.append(label)
                 continue
 
-            label = model["model"] + (" (partial)" if model.get("partialArm") else "")
             if scale_filters:
                 filtered = {}
                 for sf in scale_filters:
@@ -249,6 +251,8 @@ def main():
                 if total is not None:
                     rows.append((label, {"Score": total}))
 
+        if left_out:
+            print(f"    Left out (no {inst_id} scores): {', '.join(left_out)}")
         if not rows:
             print("    (no data)")
             continue

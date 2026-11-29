@@ -15,28 +15,110 @@ PROJECT_ROOT = Path(__file__).parent.parent.parent
 PROFILES_DIR = PROJECT_ROOT / "profiles"
 DATA_DIR = PROJECT_ROOT / "data"
 
+# The blog pipeline's credential redactor. Imported from its file rather than vendored, so a
+# class added to its SECRET_PATTERNS applies to this ingest too. PSYCHE_REDACTOR points at any
+# module that exposes redact_secrets(text, counts) when the repo sits elsewhere.
+DEFAULT_REDACTOR = (
+    PROJECT_ROOT.parent / "applications" / "ashitaorbis" / "blogger" / "scripts" / "ingest" / "redact.py"
+)
+
+
+def _load_redactor():
+    """Return redact_secrets from the redactor module, or refuse the ingest without one.
+
+    2026-10-01 (bq-4105, PLAN row 467): `psyche ingest` re-derives data/ingested/ from the raw
+    chat exports and never redacted them. The exports on disk were scrubbed on 2026-08-04, but
+    the next export would have flowed through unredacted. Refusing is the only safe default: an
+    ingest that silently skipped redaction would look identical to one that ran it.
+    """
+    import importlib.util
+    import os
+
+    path = Path(os.environ.get("PSYCHE_REDACTOR") or DEFAULT_REDACTOR)
+    if not path.is_file():
+        console.print(f"[red]No secret redactor at {path}; refusing to ingest unredacted text.[/red]")
+        console.print("  Set PSYCHE_REDACTOR to a module exposing redact_secrets(text, counts).")
+        raise typer.Exit(code=2)
+    spec = importlib.util.spec_from_file_location("psyche_ingest_redact", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.redact_secrets
+
 
 @app.command()
 def ingest(
     source: str = typer.Argument(
-        help="Source to ingest: chatgpt, claude_ai, sms, messenger, academic, all"
+        help="Source to ingest: chatgpt, claude_ai, sms, messenger, academic, all, or a private source registered on this machine"
+    ),
+    export_dir: Path | None = typer.Option(None, help="A private source's export directory (read in place)"),
+    gap_minutes: int | None = typer.Option(
+        None, min=1, help="A private source's session inactivity gap in minutes (default: the source's own)"
     ),
 ) -> None:
-    """Ingest text corpus from a source."""
-    from .corpus.manager import ingest_source, ingest_all, save_samples, compute_stats
+    """Ingest text corpus from a source; a private source stays under profiles/."""
+    from .corpus.manager import (
+        ingest_source, ingest_all, private_sources, save_samples, compute_stats,
+    )
+
+    private = private_sources().get(source)
+    if private is None and (export_dir is not None or gap_minutes is not None):
+        raise typer.BadParameter("--export-dir and --gap-minutes apply only to a private source")
+    out_path = DATA_DIR / "ingested" / f"{source}.jsonl"
+    if private is not None:
+        export_dir = export_dir if export_dir is not None else private.default_export_dir()
+        gap_seconds = gap_minutes * 60 if gap_minutes is not None else private.default_gap_seconds
+        problem = private.exports_problem(export_dir)
+        if problem is not None:
+            console.print(f"[red]{problem}[/red]")
+            raise typer.Exit(code=2)
+        out_path = PROFILES_DIR / "analysis" / "corpus" / f"{source}.jsonl"
+        if out_path.exists() or out_path.with_suffix(".provenance.json").exists():
+            console.print(f"[red]Archive existing {private.label} corpus and provenance before re-ingesting.[/red]")
+            raise typer.Exit(code=2)
+
+    redact_secrets = _load_redactor()
 
     console.print(f"[bold]Ingesting from {source}...[/bold]")
 
-    if source == "all":
+    if private is not None:
+        try:
+            samples = ingest_source(source, export_dir=export_dir, gap_seconds=gap_seconds)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=2) from None
+    elif source == "all":
         samples = ingest_all()
     else:
         samples = ingest_source(source)
 
     console.print(f"  Parsed {len(samples)} samples ({sum(s.word_count for s in samples):,} words)")
 
-    # Save raw ingested samples
-    out_path = DATA_DIR / "ingested" / f"{source}.jsonl"
+    # Redact credential-shaped strings before anything is written. Class names and counts only:
+    # a matched value is never printed.
+    redacted: dict[str, int] = {}
+    for sample in samples:
+        sample.text = redact_secrets(sample.text, redacted)
+    if redacted:
+        console.print("  Redacted " + ", ".join(f"{k} x{v}" for k, v in sorted(redacted.items())))
+    else:
+        console.print("  Redacted nothing (no credential-shaped strings found)")
+
+    # Save ingested samples through the existing redactor.
     save_samples(samples, out_path)
+    if private is not None:
+        from datetime import datetime, timezone
+        import orjson
+
+        words = sum(s.word_count for s in samples)
+        provenance = {
+            "source": source, "method": private.method, "model_used": None,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "words_analyzed": 0, "words_ingested": words, "total_corpus_words": words,
+            "num_samples": len(samples), "num_chunks": 0,
+            "sampling": False, "truncation": False, "self_only": True,
+            "session_gap_seconds": gap_seconds,
+        }
+        out_path.with_suffix(".provenance.json").write_bytes(orjson.dumps(provenance, option=orjson.OPT_INDENT_2))
     console.print(f"  Saved to {out_path}")
 
     # Show stats

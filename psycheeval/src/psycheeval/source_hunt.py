@@ -77,7 +77,41 @@ def hunt_sources_gpt(anchor: str, anchor_family: str) -> list[dict]:
 INGEST_PROMPT_PATH = config.PROMPTS_DIR / "01_source_packet_ingestion.md"
 
 
-def ingest_to_packet(seed: PersonaSeed, raw_sources: list[dict]) -> SourcePacket:
+def _has_retrieval_evidence(source: dict) -> bool:
+    """Return whether a source carries a complete, code-recorded retrieval trail."""
+    final_url = source.get("final_url")
+    retrieved_at = source.get("retrieved_at")
+    content_hash = source.get("content_hash") or source.get("excerpt_hash")
+    return all(isinstance(value, str) and bool(value.strip()) for value in (
+        final_url,
+        retrieved_at,
+        content_hash,
+    ))
+
+
+def _grounding_from_provenance(
+    raw_sources: list[dict],
+    *,
+    fallback: bool,
+) -> SourceGrounding:
+    """Derive grounding from retrieval evidence, never from model-authored labels."""
+    if fallback or not raw_sources:
+        return SourceGrounding.LOW
+    if any(source.get("_retrieval_provenance") == "fallback_unretrieved" for source in raw_sources):
+        return SourceGrounding.LOW
+    if not all(_has_retrieval_evidence(source) for source in raw_sources):
+        return SourceGrounding.LOW
+    if len(raw_sources) >= 3:
+        return SourceGrounding.HIGH
+    return SourceGrounding.MEDIUM
+
+
+def ingest_to_packet(
+    seed: PersonaSeed,
+    raw_sources: list[dict],
+    *,
+    fallback: bool = False,
+) -> SourcePacket:
     """Feed raw_sources through the kit §7 ingestion prompt to build a SourcePacket."""
     system = INGEST_PROMPT_PATH.read_text()
     user = json.dumps(
@@ -102,16 +136,10 @@ def ingest_to_packet(seed: PersonaSeed, raw_sources: list[dict]) -> SourcePacket
     data.setdefault("source_count", len(raw_sources))
     data.setdefault("raw_sources", raw_sources)
 
-    # Grounding: high if 3+ sources with non-empty URLs, medium if 1-2 or
-    # only descriptions, low otherwise.
-    if "source_grounding" not in data:
-        real_urls = sum(1 for s in raw_sources if s.get("url"))
-        if real_urls >= 3:
-            data["source_grounding"] = SourceGrounding.HIGH
-        elif real_urls >= 1:
-            data["source_grounding"] = SourceGrounding.MEDIUM
-        else:
-            data["source_grounding"] = SourceGrounding.LOW
+    data["source_grounding"] = _grounding_from_provenance(
+        raw_sources,
+        fallback=fallback,
+    )
 
     return SourcePacket.model_validate(data)
 
@@ -135,23 +163,29 @@ def hunt_for_pilot(pilot_name: str = "micro_pilot", fallback_only: bool = False)
 
         raw_path = config.SOURCE_PACKETS_DIR / f"{alias_slug}_raw.jsonl"
         raw_sources: list[dict] = []
+        used_fallback = False
 
         if not fallback_only and raw_path.exists():
             with raw_path.open() as fh:
                 raw_sources = [json.loads(line) for line in fh if line.strip()]
             print(f"  {seed.alias}: loaded {len(raw_sources)} sources from {raw_path.name}")
         else:
+            used_fallback = True
             print(f"  {seed.alias}: calling GPT-5.4 for high-level public reputation…")
             raw_sources = hunt_sources_gpt(
                 anchor=seed.internal_public_anchor or seed.alias,
                 anchor_family=seed.anchor_family or "",
             )
+            raw_sources = [
+                {**source, "_retrieval_provenance": "fallback_unretrieved"}
+                for source in raw_sources
+            ]
             # Persist raw to disk for audit trail
             with raw_path.open("w") as fh:
                 for s in raw_sources:
                     fh.write(json.dumps(s) + "\n")
 
-        packet = ingest_to_packet(seed, raw_sources)
+        packet = ingest_to_packet(seed, raw_sources, fallback=used_fallback)
         packets.append(packet)
         print(f"    grounding={packet.source_grounding}, count={packet.source_count}")
 

@@ -14,9 +14,11 @@ before any model call.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from psycheeval import config
 from psycheeval.io import write_jsonl
@@ -283,3 +285,165 @@ def test_cli_exits_nonzero_on_a_one_cell_omission(pilot, monkeypatch, capsys):
         run_mod.main()
     assert exc.value.code != 0
     assert "preflight" in capsys.readouterr().out.lower()
+
+
+# --------------------------------------------------------------------------
+#  bq-2024: blank treatment text is rejected before any model call
+# --------------------------------------------------------------------------
+
+
+def _no_model_call(*args, **kwargs):
+    raise AssertionError("a preflight failure must stop the run before any model call")
+
+
+def _rewrite_bundle_text(pilot, index: int, field: str, text: str) -> None:
+    path = pilot["dir"] / "profile_bundles.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    rows[index]["profile_conditions"][field]["profile_text"] = text
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
+def test_blank_profile_text_is_rejected_where_the_object_is_built(blank):
+    with pytest.raises(ValidationError, match="blank"):
+        ProfileConditionText(profile_text=blank)
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+@pytest.mark.parametrize("strict", [True, False])
+def test_blank_treatment_text_on_disk_fails_the_preflight(pilot, blank, strict):
+    _rewrite_bundle_text(pilot, 1, "C1_trait_labels", blank)
+    with pytest.raises(ManifestPreflightError, match="profile_text"):
+        build_manifest(PILOT, authors=["opus"], strict=strict)
+
+
+def test_blank_treatment_text_fails_the_cli_before_any_model_call(pilot, monkeypatch, capsys):
+    from psycheeval import run as run_mod
+
+    _rewrite_bundle_text(pilot, 0, "C4_behavioral_contract_anti_sycophancy", " ")
+    monkeypatch.setattr(run_mod, "complete", _no_model_call)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["run", "--pilot", PILOT, "--tag", "blank_tag", "--authors", "opus", "--dry-run"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        run_mod.main()
+    assert exc.value.code != 0
+    assert "preflight" in capsys.readouterr().out.lower()
+
+
+def test_dispatch_guard_rejects_blank_text_that_skipped_validation():
+    bundle = ProfileBundle(
+        profile_bundle_id="b", user_id="u", profile_conditions=ProfileConditions()
+    )
+    bundle.profile_conditions.C1_trait_labels = ProfileConditionText.model_construct(
+        profile_text="  ", confidence_notes=""
+    )
+    with pytest.raises(ValueError, match="blank"):
+        _profile_text_for_condition(bundle, "C1")
+
+
+# --------------------------------------------------------------------------
+#  bq-2025: a selection or input that yields no work is not a completed run
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("selection", [{"C_TYPO"}, {"C1", "C_TYPO"}, {"C2"}])
+@pytest.mark.parametrize("strict", [True, False])
+def test_a_selection_the_pilot_does_not_configure_fails_the_preflight(pilot, selection, strict):
+    with pytest.raises(ManifestPreflightError, match="not configured"):
+        build_manifest(PILOT, authors=["opus"], condition_whitelist=selection, strict=strict)
+
+
+def test_an_empty_condition_selection_fails_the_preflight(pilot):
+    with pytest.raises(ManifestPreflightError, match="empty condition selection"):
+        build_manifest(PILOT, authors=["opus"], condition_whitelist=set())
+
+
+@pytest.mark.parametrize("content", ["", "\n   \n\n"])
+def test_an_empty_or_blank_only_scenarios_file_fails_the_preflight(pilot, content):
+    (pilot["dir"] / "scenarios.jsonl").write_text(content)
+    with pytest.raises(ManifestPreflightError, match="no scenarios"):
+        build_manifest(PILOT, authors=["opus"], strict=False)
+
+
+def test_a_selection_whose_cells_were_all_dropped_fails_the_preflight(pilot):
+    bundles = pilot["full"]()
+    for bundle in bundles:
+        bundle.profile_conditions.C1_trait_labels = None
+    pilot["write_bundles"](bundles)
+    with pytest.raises(ManifestPreflightError, match="empty manifest"):
+        build_manifest(PILOT, authors=["opus"], condition_whitelist={"C1"}, strict=False)
+
+
+def test_cli_exits_nonzero_on_an_unmatched_condition_selection(pilot, monkeypatch, capsys):
+    from psycheeval import run as run_mod
+
+    monkeypatch.setattr(run_mod, "complete", _no_model_call)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["run", "--pilot", PILOT, "--tag", "sel_tag", "--authors", "opus",
+         "--conditions", "C_TYPO", "--dry-run"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        run_mod.main()
+    assert exc.value.code == 2
+    assert "preflight" in capsys.readouterr().out.lower()
+
+
+def test_a_completed_resume_still_succeeds_without_a_model_call(pilot, monkeypatch):
+    """Control: the empty-work check reads the expected matrix, not the pending one."""
+    from psycheeval import run as run_mod
+    from psycheeval.models import AssistantOutput
+
+    def fake_run_one(row, scenario, bundle):
+        return AssistantOutput(
+            run_id="r",
+            scenario_id=scenario.scenario_id,
+            user_id=scenario.user_id,
+            condition=row["condition"],
+            output_model=row["output_model"],
+            profile_text_supplied=run_mod._profile_text_for_condition(bundle, row["condition"]),
+            assistant_response="ok",
+        )
+
+    monkeypatch.setattr(run_mod, "complete", _no_model_call)
+    monkeypatch.setattr(run_mod, "_refresh_cost_summary", lambda tag: None)
+    monkeypatch.setattr(run_mod, "run_one", fake_run_one)
+    run_mod.run_pilot(PILOT, "resume_tag", authors=["opus"])
+
+    monkeypatch.setattr(run_mod, "run_one", _no_model_call)
+    run_d = run_mod.run_pilot(PILOT, "resume_tag", authors=["opus"])
+    status = json.loads((run_d / "stage_status_author.json").read_text())
+    assert status["status"] == "COMPLETE"
+    assert status["expected_count"] == (4 + 3)
+
+
+def test_cli_refuses_an_explicitly_empty_condition_selection(pilot, monkeypatch, capsys):
+    from psycheeval import run as run_mod
+
+    monkeypatch.setattr(run_mod, "complete", _no_model_call)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["run", "--pilot", PILOT, "--tag", "empty_sel_tag", "--authors", "opus",
+         "--conditions", "", "--dry-run"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        run_mod.main()
+    assert exc.value.code == 2
+    assert "empty condition selection" in capsys.readouterr().out
+
+
+def test_cli_without_a_selection_still_dispatches_every_condition(pilot, monkeypatch):
+    """Control: omitting --conditions is not an empty selection."""
+    from psycheeval import run as run_mod
+
+    monkeypatch.setattr(run_mod, "complete", _no_model_call)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["run", "--pilot", PILOT, "--tag", "no_sel_tag", "--authors", "opus", "--dry-run"],
+    )
+    run_mod.main()
+    rows = (config.run_dir("no_sel_tag") / "run_manifest.jsonl").read_text().splitlines()
+    assert len(rows) == 4 + 3
+

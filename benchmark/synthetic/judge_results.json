@@ -1,4 +1,23 @@
 {
+  "provenance": {
+    "attribution_status": "unattributed",
+    "retroactive_attribution_permitted": false,
+    "reason": "The 2026-03-19 artifact did not record API-reported judge model identifiers, effort, timestamps, or a harness version. Sibling prose is not machine provenance and is not used to infer them.",
+    "judges": {
+      "opus_judge": {
+        "model_id_as_reported_by_api": null,
+        "effort": null,
+        "timestamp": null,
+        "harness_version": null
+      },
+      "gpt54_judge": {
+        "model_id_as_reported_by_api": null,
+        "effort": null,
+        "timestamp": null,
+        "harness_version": null
+      }
+    }
+  },
   "opus_judge": {
     "clinical-edge": {
       "evidence_integration": {

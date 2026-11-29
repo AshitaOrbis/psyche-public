@@ -53,9 +53,13 @@ describe("Tier configuration", () => {
     expect(ids).toContain("levenson-ipc-24");
     expect(ids).not.toContain("self-monitoring-18");
     expect(ids).toContain("snyder-sm-25");
-    // CAT instruments (Heavy only)
-    expect(ids).toContain("cat-big5");
-    expect(ids).toContain("cat-hexaco");
+    // CAT instruments are registered only for backup compatibility; the
+    // shipped placeholder banks make them ineligible for a selectable tier.
+    expect(ids).not.toContain("cat-big5");
+    expect(ids).not.toContain("cat-hexaco");
+    // The public battery keeps PHQ-8 at every tier.
+    expect(ids).toContain("phq8-gad7");
+    expect(ids).not.toContain("phq9-gad7");
     // Phase 6 Heavy additions
     expect(ids).toContain("aot-13");
     expect(ids).toContain("ius-12");
