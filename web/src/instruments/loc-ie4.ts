@@ -11,7 +11,7 @@ import { scoreLikert } from "../scoring/engine";
 const ITEMS: { text: string; scale: "internal" | "external" }[] = [
   { text: "If I work hard, I will succeed.", scale: "internal" },
   { text: "Whether at work or in my private life: What I do is mainly determined by others.", scale: "external" },
-  { text: "My life is determined by my own actions.", scale: "internal" },
+  { text: "I'm my own boss.", scale: "internal" },
   { text: "Fate often gets in the way of my plans.", scale: "external" },
 ];
 

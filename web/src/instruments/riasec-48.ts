@@ -5,7 +5,8 @@ import { scoreLikert } from "../scoring/engine";
 /**
  * RIASEC Markers (48-item)
  * Vocational interest inventory based on Holland's 6 types.
- * Source: Public domain IPIP RIASEC markers (openpsychometrics.org / ipip.ori.org).
+ * Source: 4 of the 48 items are IPIP items (ipip.ori.org); no source was found for the
+ * other 44, so no redistribution grant is claimed for them (LICENSES/THIRD-PARTY-INSTRUMENTS.md).
  */
 
 const SCALES = [
@@ -23,7 +24,7 @@ interface RiasecItem {
   reversed: boolean;
 }
 
-// RIASEC-48 items (public domain IPIP markers)
+// RIASEC-48 items (4 are IPIP items; no source was found for the other 44)
 const ITEMS: RiasecItem[] = [
   // Realistic (8 items)
   { text: "Like to work on cars.", scale: "realistic", reversed: false },
@@ -93,7 +94,7 @@ const riasec48: Instrument = {
   description:
     "Measures Holland's 6 vocational interest types: Realistic (hands-on), Investigative (analytical), Artistic (creative), Social (helping), Enterprising (leading), Conventional (organizing). Your top 2-3 types form your Holland Code.",
   citation:
-    "Holland, J. L. (1997). Making vocational choices: A theory of vocational personalities and work environments. Public domain IPIP RIASEC markers from ipip.ori.org.",
+    "Holland, J. L. (1997). Making vocational choices: A theory of vocational personalities and work environments. Items: 4 of the 48 are IPIP items (ipip.ori.org); no source was found for the other 44.",
   itemCount: 48,
   estimatedMinutes: 7,
   scales: SCALES,

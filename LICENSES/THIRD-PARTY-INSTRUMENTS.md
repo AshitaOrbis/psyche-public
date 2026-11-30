@@ -31,7 +31,10 @@ dedication, or is released under a license that permits redistribution
 (e.g. IPIP items, or a Creative Commons license). Where item text is
 author/publisher copyrighted and there is no explicit public-domain dedication
 or redistribution-permitting license — even where non-commercial research use is
-commonly permitted — it is conservatively listed as **RESTRICTED**.
+commonly permitted — it is conservatively listed as **RESTRICTED**. Where the
+source or the terms of an instrument's item text were not identified, it is
+also listed as **RESTRICTED**, conservatively, and its row claims neither a
+copyright nor a research-use permission for that text.
 
 Where the original article/scale is identified by its DOI or author page, that
 citation is the authoritative source for the instrument's actual terms; the
@@ -58,10 +61,8 @@ original authors is still expected as a matter of scholarly practice.
 | Instrument | File(s) | Author(s) | License status of item text |
 |------------|---------|-----------|------------------------------|
 | IPIP-NEO-60 / 120 / 300 (Big Five) | `web/src/instruments/ipip-neo-60.ts`, `ipip-neo-120.ts`, `ipip-neo-300.ts` | Goldberg (IPIP); 120-item form via Johnson; 60-item via Maples-Keller et al. (2019). 60-item data sourced from the MIT-licensed npm package `b5-johnson-120-ipip-neo-pi-r`. | Public domain (IPIP items, ipip.ori.org) |
-| RIASEC markers (48) | `web/src/instruments/riasec-48.ts` | IPIP / Goldberg (Holland RIASEC markers) | Public domain (IPIP items) |
-| Rosenberg Self-Esteem Scale (RSES) | `web/src/instruments/rosenberg.ts` | Rosenberg, M. (1965) | Public domain (per University of Maryland, holder of Rosenberg's papers) |
 | PHQ-9 + GAD-7 | `web/src/instruments/phq9-gad7.ts` | Kroenke, Spitzer & Williams (2001); Spitzer et al. (2006); developed with an educational grant from Pfizer | Free to reproduce/distribute without permission (released by Pfizer without copyright restriction) |
-| IE-4 Locus of Control | `web/src/instruments/loc-ie4.ts` | Kovaleva, Beierlein, Kemper & Rammstedt (2012), including its English adaptation; validation: Nießen, Schmidt, Groskurth, Rammstedt & Lechner (2022); GESIS | CC BY: three of the file's four items are the English wording published in Nießen et al. (2022), *PLOS ONE*, doi:10.1371/journal.pone.0271289, an open-access article under the Creative Commons Attribution License. The file's other item ("My life is determined by my own actions.") is not in that article, whose first English item is "I'm my own boss."; its source was not identified. The German original (Kovaleva et al., 2012) is offered for non-commercial research only and is not the wording used here |
+| IE-4 Locus of Control | `web/src/instruments/loc-ie4.ts` | Kovaleva, Beierlein, Kemper & Rammstedt (2012), including its English adaptation; validation: Nießen, Schmidt, Groskurth, Rammstedt & Lechner (2022); GESIS | CC BY: all four of the file's items are the English wording published in Nießen et al. (2022), *PLOS ONE*, doi:10.1371/journal.pone.0271289 (its Table 1), an open-access article under the Creative Commons Attribution License. The German original (Kovaleva et al., 2012) is offered for non-commercial research only and is not the wording used here |
 
 ---
 
@@ -73,7 +74,9 @@ is included here for **non-commercial research and educational use only, under
 the instrument's own terms**. **This repository grants no redistribution,
 sublicensing, relicensing, or commercial-use rights for this item text**, and
 asserts no permission beyond what each cited source provides. For any other use,
-obtain permission from the rights holder or see the cited source.
+obtain permission from the rights holder or see the cited source. Rows whose
+source or terms were not identified say so and are listed here conservatively:
+for them this section claims neither a copyright nor a research-use permission.
 
 | Instrument | File | Author(s) / rights holder | License status of item text |
 |------------|------|---------------------------|------------------------------|
@@ -106,6 +109,8 @@ obtain permission from the rights holder or see the cited source.
 | HEXACO-60 | `web/src/instruments/hexaco-60.ts` | Ashton & Lee (2009) | Author copyright: 54 of the file's 60 items are word for word the authors' own HEXACO-PI-R wording as posted in their 60- and 100-item forms (44 of them in the 60-item form), and none is word for word an IPIP item. The authors' page offers the forms "free of charge, but only for the purpose of non-profit academic research" and states: "we do not allow researchers to collect data through an online survey site or an app accessible by the general public." No redistribution grant. Redistribution rights not granted by this repository — see hexaco.org/hexaco-inventory |
 | HEXACO-200 (HEXACO-PI-R) | `web/src/instruments/hexaco-200.ts` | Lee & Ashton (2004, 2018) | Author copyright: 58 of the file's 198 items are word for word the authors' HEXACO-PI-R wording as posted in their 60- and 100-item forms, and none is identical to a complete IPIP item; the others were not compared with the authors' full form, which is not posted. The authors' page offers its 60- and 100-item forms on the terms quoted for HEXACO-60 and directs readers to request the 200-item form from the authors; no redistribution grant was found. Redistribution rights not granted by this repository — see hexaco.org/hexaco-inventory |
 | Moral Foundations Questionnaire 2 (MFQ-2) | `web/src/instruments/mfq-2.ts` | Atari, Haidt, Graham et al. (2023); MFQ-30: Graham, Nosek, Haidt et al. (2011) | Publisher copyright: 15 of the file's 36 items are MFQ-30 items printed in Graham et al. (2011), *Journal of Personality and Social Psychology* ("© 2011 American Psychological Association"), with no redistribution license. The MFQ-2's CC BY license (its authors' OSF project srtxn) covers MFQ-2 wording; two of the file's other items are MFQ-2 items, and the rest were not traced to either questionnaire. Redistribution rights not granted by this repository — see the cited articles |
+| RIASEC markers (48) | `web/src/instruments/riasec-48.ts` | Holland's RIASEC types; 4 items IPIP (Goldberg); the source of the other 44 was not identified | Terms unconfirmed: 4 of the file's 48 items are IPIP items (ipip.ori.org, public domain); no source was found for the other 44, so no redistribution grant is claimed for them. Listed here conservatively, claiming neither a copyright nor a research-use permission. Redistribution rights not granted by this repository |
+| Rosenberg Self-Esteem Scale (RSES) | `web/src/instruments/rosenberg.ts` | Rosenberg, M. (1965); the University of Maryland holds Rosenberg's papers | Terms unconfirmed: the University of Maryland's pages on the scale (socy.umd.edu/about-us/rosenberg-self-esteem-scale, /using-rosenberg-self-esteem-scale, /rosenberg-scale-faq) state no terms for its item text, and no other source found states them. Listed here conservatively, claiming neither a copyright nor a research-use permission. Redistribution rights not granted by this repository |
 
 ---
 
