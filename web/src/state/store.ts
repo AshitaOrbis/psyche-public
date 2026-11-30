@@ -56,8 +56,37 @@ const STORAGE_UNAVAILABLE_ERROR =
   "Browser storage is unavailable — progress is temporary. Export your data now to avoid losing it.";
 
 let storageUnavailable = false;
-// bq-7426: only a successful persisted read makes writes/removals safe again.
+// Only an applied merge following a successful read makes persistence safe again.
 let persistBlocked = false;
+// Read outcome, not a second write-block flag: null also represents a failed read.
+let persistedReadSucceeded = false;
+const UNSAVED_PREFIX = `${STORE_KEY}-unsaved-`;
+const UNSAVED_KEY = /^psyche-store-unsaved-((?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)(?:-\d+)?$/;
+type AssessmentUnits = Pick<PsycheState, "sessions" | "results">;
+// Keep all recovered/imported backups exportable, even while storage is unavailable.
+const keptAsideUnits: Record<string, AssessmentUnits> = Object.create(null);
+const pendingKeptAsideKeys = new Set<string>();
+const KEPT_ASIDE_NOTICE = "Imported answers were kept aside, not merged. Export includes them.";
+const MEMORY_ONLY_NOTICE =
+  "Answers were kept aside and are held only in this page's memory, not merged. Export your data now; browser storage has not saved these units.";
+let keptAsideNotice: string | null = null;
+
+function currentKeptAsideNotice(): string | null {
+  return pendingKeptAsideKeys.size > 0 ? MEMORY_ONLY_NOTICE : keptAsideNotice;
+}
+
+/** Notices may add context, but only a successful write may clear a live warning. */
+function appendStorageNotices(
+  warning: string | null,
+  ...notices: (string | null)[]
+): string | null {
+  for (const notice of notices) {
+    if (notice && !warning?.includes(notice)) {
+      warning = warning ? `${warning} ${notice}` : notice;
+    }
+  }
+  return warning;
+}
 
 /** Maximum accepted length for free-text responses (chars). Enforced both on
  *  write (recordResponse) and on import (isValidResponseValue). */
@@ -102,8 +131,10 @@ function createQuotaAwareStorage(): StateStorage {
     unavailableReportQueued = true;
     queueMicrotask(() => {
       unavailableReportQueued = false;
-      if (usePsycheStore.getState().storageError !== STORAGE_UNAVAILABLE_ERROR) {
-        report({ storageError: STORAGE_UNAVAILABLE_ERROR, storageBytes: 0 });
+      const current = usePsycheStore.getState().storageError;
+      const warning = appendStorageNotices(current, currentKeptAsideNotice(), STORAGE_UNAVAILABLE_ERROR);
+      if (current !== warning) {
+        report({ storageError: warning, storageBytes: 0 });
       }
     });
   };
@@ -123,7 +154,7 @@ function createQuotaAwareStorage(): StateStorage {
       if (typeof window === "undefined") return null;
       try {
         const value = window.localStorage.getItem(name);
-        persistBlocked = false;
+        persistedReadSucceeded = true;
         return value;
       } catch {
         persistBlocked = true;
@@ -137,9 +168,10 @@ function createQuotaAwareStorage(): StateStorage {
       if (!store) return;
       try {
         store.setItem(name, value);
+        if (!reporting) flushKeptAsideUnits(store);
         // Success: clear any prior error and record approximate usage.
         storageUnavailable = false;
-        report({ storageError: null, storageBytes: value.length });
+        report({ storageError: currentKeptAsideNotice(), storageBytes: value.length });
       } catch (e) {
         const msg = isQuotaError(e)
           ? "Browser storage is full — export your data to avoid losing progress."
@@ -148,7 +180,7 @@ function createQuotaAwareStorage(): StateStorage {
         // We do NOT re-throw — re-throwing here propagates out of zustand's
         // persist write as an uncaught error; surfacing via state is the
         // user-visible signal we want.
-        report({ storageError: msg });
+        report({ storageError: appendStorageNotices(usePsycheStore.getState().storageError, currentKeptAsideNotice(), msg) });
       }
     },
     removeItem: (name) => {
@@ -176,11 +208,30 @@ export const usePsycheStore = create<PsycheState>()(
       storageBytes: 0,
 
       clearStorageError: () => {
-        if (persistBlocked) return;
-        if (storageUnavailable) {
+        const hadPendingBackups = pendingKeptAsideKeys.size > 0;
+        if (storageUnavailable || persistBlocked) {
           probeBrowserStorage();
-          if (storageUnavailable) return;
+          if (storageUnavailable) {
+            flushKeptAsideUnits();
+            return;
+          }
+          if (persistBlocked) {
+            usePsycheStore.persist.rehydrate();
+            // Recovery must leave its kept-aside notice visible. A later,
+            // explicit dismissal may clear it, without deleting the backup.
+            if (!persistBlocked) {
+              autoScoreCompleted();
+              set((state) => ({ storageError: appendStorageNotices(state.storageError, currentKeptAsideNotice()) }));
+            }
+            return;
+          }
         }
+        flushKeptAsideUnits();
+        if (hadPendingBackups) {
+          set(() => ({ storageError: currentKeptAsideNotice() }));
+          return;
+        }
+        keptAsideNotice = null;
         set(() => ({ storageError: null }));
       },
 
@@ -280,7 +331,36 @@ export const usePsycheStore = create<PsycheState>()(
 
       exportData: () => {
         const { sessions, results, selectedTier } = get();
-        return JSON.stringify({ sessions, results, selectedTier, exportedAt: Date.now() }, null, 2);
+        const backups: Record<string, unknown> = Object.create(null);
+        const reservedKeys = new Set(Object.keys(keptAsideUnits));
+        try {
+          const storage = window.localStorage;
+          for (let i = 0; i < storage.length; i++) {
+            const key = storage.key(i);
+            if (!key?.startsWith(UNSAVED_PREFIX)) continue;
+            reservedKeys.add(key);
+            try {
+              const value = storage.getItem(key);
+              if (value !== null) backups[key] = JSON.parse(value);
+            } catch {
+              // A corrupt or unreadable backup must not hide later good entries.
+            }
+          }
+        } catch {
+          // The cached copies remain exportable during another storage outage.
+        }
+        for (const [key, unit] of Object.entries(keptAsideUnits)) {
+          let exportKey = key;
+          if (Object.hasOwn(backups, key) && !sameUnit(backups[key], unit)) {
+            const stem = keptAsideStem(key) ?? `${UNSAVED_PREFIX}${new Date().toISOString()}`;
+            for (let suffix = 1; reservedKeys.has(exportKey); suffix++) {
+              exportKey = `${stem}-${suffix}`;
+            }
+          }
+          reservedKeys.add(exportKey);
+          backups[exportKey] = unit;
+        }
+        return JSON.stringify({ sessions, results, selectedTier, keptAsideUnits: backups, exportedAt: Date.now() }, null, 2);
       },
 
       importData: (json) => {
@@ -318,6 +398,8 @@ export const usePsycheStore = create<PsycheState>()(
           data.sessions as Record<string, unknown>,
         );
 
+        const importedKeptAside = sanitizeKeptAsideUnits(data.keptAsideUnits);
+
         // Merge with existing data (don't overwrite completed results)
         const currentState = get();
         const mergedSessions = structuredClone({
@@ -338,8 +420,20 @@ export const usePsycheStore = create<PsycheState>()(
           ...currentState.results,
         });
 
+        // All payload validation and cloning finishes before any cache/storage change.
+        if (Object.keys(importedKeptAside).length > 0) {
+          restoreKeptAsideUnits(importedKeptAside);
+          keptAsideNotice = KEPT_ASIDE_NOTICE;
+        }
+        flushKeptAsideUnits();
         const tier = data.selectedTier as Tier | undefined;
-        set({ sessions: mergedSessions, results: mergedResults, ...(tier && { selectedTier: tier }) });
+        set((state) => ({
+          storageError: appendStorageNotices(
+            state.storageError, currentKeptAsideNotice(),
+            persistBlocked || storageUnavailable ? STORAGE_UNAVAILABLE_ERROR : null,
+          ),
+          sessions: mergedSessions, results: mergedResults, ...(tier && { selectedTier: tier }),
+        }));
         // Auto-score any sessions that have all responses but no result
         autoScoreCompleted();
       },
@@ -349,6 +443,61 @@ export const usePsycheStore = create<PsycheState>()(
       // Quota-aware storage: surfaces QuotaExceededError to the user and
       // tracks approximate byte usage instead of failing silently (psy-9).
       storage: createJSONStorage(createQuotaAwareStorage),
+      merge: (persistedState, currentState) => {
+        if (!persistedReadSucceeded) return currentState;
+        const saved = persistedState as Partial<PsycheState> | undefined;
+        const merged = { ...currentState, ...saved };
+        // Preserve normal hydration semantics. Only a failed read leaves an
+        // outage window in which new in-memory assessments need reconciling.
+        if (!persistBlocked || !saved) return merged;
+        const savedIds = new Set([
+          ...Object.keys(saved.sessions ?? {}), ...Object.keys(saved.results ?? {}),
+        ]);
+        const sessions = { ...saved.sessions };
+        const results = { ...saved.results };
+        const conflicts: AssessmentUnits = { sessions: {}, results: {} };
+        let conflictCount = 0;
+        for (const id of new Set([
+          ...Object.keys(currentState.sessions), ...Object.keys(currentState.results),
+        ])) {
+          // A saved session OR result reserves the entire instrument unit.
+          const savedUnitWins = savedIds.has(id);
+          const target = savedUnitWins ? conflicts : { sessions, results };
+          if (savedUnitWins) conflictCount++;
+          if (currentState.sessions[id]) target.sessions[id] = currentState.sessions[id];
+          if (currentState.results[id]) target.results[id] = currentState.results[id];
+        }
+        if (conflictCount > 0) {
+          try {
+            const storage = window.localStorage;
+            const key = mintKeptAsideKey(storage);
+            // Bypass the blocked adapter; never write the primary key here.
+            storage.setItem(key, JSON.stringify(conflicts));
+            keptAsideUnits[key] = conflicts;
+          } catch (error) {
+            usePsycheStore.setState({
+              storageError: appendStorageNotices(currentState.storageError,
+                "Could not keep answers aside in browser storage. Recovery is paused; export your data and try again."),
+            });
+            // persist catches this before replacing memory; hydration stays blocked.
+            throw error;
+          }
+          keptAsideNotice = `Answers given while storage was unavailable for ${conflictCount} test(s) already saved were kept aside, not merged. The existing Export includes them.`;
+        }
+        const active = currentState.activeInstrumentId;
+        return {
+          ...merged,
+          sessions,
+          results,
+          storageError: appendStorageNotices(currentState.storageError, currentKeptAsideNotice()),
+          ...(active !== null && !savedIds.has(active) &&
+            (currentState.sessions[active] || currentState.results[active]) && {
+            activeInstrumentId: active,
+            currentItemIndex: currentState.currentItemIndex,
+            selectedTier: currentState.selectedTier,
+          }),
+        };
+      },
       // Persist only the durable assessment data — never the transient
       // persistence-health fields (they're recomputed at runtime).
       partialize: (state) => ({
@@ -362,12 +511,173 @@ export const usePsycheStore = create<PsycheState>()(
         activeInstrumentId: state.activeInstrumentId,
         currentItemIndex: state.currentItemIndex,
       }),
-      onRehydrateStorage: () => (state) => {
-        if (state) autoScoreCompleted();
+      onRehydrateStorage: () => {
+        persistedReadSucceeded = false;
+        return (state, error) => {
+          if (error) {
+            persistBlocked = true;
+            return;
+          }
+          if (state && persistedReadSucceeded) {
+            // Zustand has now applied the merge, including an empty saved store.
+            persistBlocked = false;
+            flushKeptAsideUnits();
+            // Initial hydration runs before the exported store binding exists.
+            queueMicrotask(autoScoreCompleted);
+          }
+        };
       },
     }
   )
 );
+
+/** Accept only the exact UTC timestamp format produced by recovery. */
+function keptAsideStem(key: string): string | null {
+  const match = UNSAVED_KEY.exec(key);
+  if (!match?.[1]) return null;
+  const date = new Date(match[1]);
+  if (!Number.isFinite(date.getTime()) || date.toISOString() !== match[1]) return null;
+  return `${UNSAVED_PREFIX}${match[1]}`;
+}
+
+function mintKeptAsideKey(storage: Storage | null): string {
+  const stem = `${UNSAVED_PREFIX}${new Date().toISOString()}`;
+  let key = stem;
+  for (let i = 1; Object.hasOwn(keptAsideUnits, key) || storage?.getItem(key) != null; i++) {
+    key = `${stem}-${i}`;
+  }
+  return key;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/** Equality of JSON content, independent of object property insertion order. */
+function sameUnit(a: unknown, b: unknown): boolean {
+  const canonical = (value: unknown) => JSON.stringify(value, (_key, part: unknown) =>
+    isPlainObject(part)
+      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b)))
+      : part,
+  );
+  return canonical(a) === canonical(b);
+}
+
+function sanitizeKeptAsideUnits(raw: unknown): Record<string, AssessmentUnits> {
+  if (raw === undefined) return {};
+  if (!isPlainObject(raw)) throw new Error("Invalid data: keptAsideUnits must be an object");
+  const units: Record<string, AssessmentUnits> = Object.create(null);
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isPlainObject(value) || !isPlainObject(value.sessions) || !isPlainObject(value.results)) {
+      throw new Error("Invalid kept-aside unit: sessions and results must be objects");
+    }
+    const rawSessions = value.sessions;
+    const sessions = sanitizeImportedSessions(rawSessions);
+    const results = sanitizeImportedResults(value.results, sessions);
+    // Sanitizers repair supported metadata and recompute scores, but no unit
+    // may silently lose instruments, results, or answers during restoration.
+    if (Object.keys(sessions).length !== Object.keys(value.sessions).length ||
+        Object.keys(results).length !== Object.keys(value.results).length ||
+        Object.entries(sessions).some(([id, session]) => {
+          const original = rawSessions[id] as Record<string, unknown>;
+          return !Array.isArray(original.responses) || session.responses.length !== original.responses.length;
+        })) {
+      throw new Error("Invalid kept-aside unit: unsupported sessions, responses, or results");
+    }
+    units[key] = { sessions, results };
+  }
+  return units;
+}
+
+/** Restore backups without ever writing a file-supplied arbitrary storage key. */
+function restoreKeptAsideUnits(units: Record<string, AssessmentUnits>): void {
+  let storage: Storage | null = null;
+  if (!persistBlocked) {
+    try { storage = window.localStorage; } catch { /* Keep the units pending. */ }
+  }
+  for (const [requested, unit] of Object.entries(units)) {
+    let stem = keptAsideStem(requested);
+    let key = requested;
+    if (!stem) {
+      // A remapped hostile key must also remain idempotent on later imports.
+      let equivalent = Object.keys(keptAsideUnits).find((k) => sameUnit(keptAsideUnits[k], unit));
+      if (!equivalent && storage) {
+        try {
+          for (let i = 0; i < storage.length; i++) {
+            const candidate = storage.key(i);
+            if (!candidate || !keptAsideStem(candidate)) continue;
+            try {
+              const value = storage.getItem(candidate);
+              if (value !== null && sameUnit(JSON.parse(value), unit)) {
+                equivalent = candidate;
+                break;
+              }
+            } catch { /* An unreadable candidate is never overwritten. */ }
+          }
+        } catch { storage = null; }
+      }
+      key = equivalent ?? mintKeptAsideKey(null);
+      stem = keptAsideStem(key)!;
+    }
+    for (let suffix = 1; ; suffix++) {
+      let existing: string | null = null;
+      if (storage) {
+        try { existing = storage.getItem(key); } catch { storage = null; }
+      }
+      let diskEqual = false;
+      if (existing !== null) {
+        try { diskEqual = sameUnit(JSON.parse(existing), unit); } catch { /* Occupied corrupt key. */ }
+      }
+      const cacheConflict = Object.hasOwn(keptAsideUnits, key) && !sameUnit(keptAsideUnits[key], unit);
+      if (cacheConflict || (existing !== null && !diskEqual)) {
+        key = `${stem}-${suffix}`;
+        continue;
+      }
+      keptAsideUnits[key] = unit;
+      if (!diskEqual) pendingKeptAsideKeys.add(key);
+      break;
+    }
+  }
+}
+
+/** Retry only backup writes; a collision moves the cached copy before writing. */
+function flushKeptAsideUnits(storage?: Storage): void {
+  if (persistBlocked || pendingKeptAsideKeys.size === 0) return;
+  try { storage ??= window.localStorage; } catch { return; }
+  for (const originalKey of [...pendingKeptAsideKeys]) {
+    const unit = keptAsideUnits[originalKey]!;
+    const stem = keptAsideStem(originalKey);
+    // Every queued key was minted or validated by restoreKeptAsideUnits.
+    if (!stem) continue;
+    let key = originalKey;
+    try {
+      for (let suffix = 1; ; suffix++) {
+        const existing = storage.getItem(key);
+        let diskEqual = false;
+        if (existing !== null) {
+          try { diskEqual = sameUnit(JSON.parse(existing), unit); } catch { /* Occupied corrupt key. */ }
+        }
+        const cacheConflict = Object.hasOwn(keptAsideUnits, key) && !sameUnit(keptAsideUnits[key], unit);
+        if (cacheConflict || (existing !== null && !diskEqual)) {
+          key = `${stem}-${suffix}`;
+          continue;
+        }
+        if (key !== originalKey) {
+          keptAsideUnits[key] = unit;
+          delete keptAsideUnits[originalKey];
+          pendingKeptAsideKeys.delete(originalKey);
+          pendingKeptAsideKeys.add(key);
+        }
+        storage.setItem(key, JSON.stringify(unit));
+        pendingKeptAsideKeys.delete(key);
+        break;
+      }
+    } catch {
+      // The queued copy and memory-only notice survive any read/write failure.
+    }
+  }
+}
 
 /** Verify browser persistence with the operation sequence the app depends on. */
 function probeBrowserStorage(): void {
@@ -384,10 +694,10 @@ function probeBrowserStorage(): void {
   } catch {
     storageUnavailable = true;
     queueMicrotask(() => {
-      usePsycheStore.setState({
-        storageError: STORAGE_UNAVAILABLE_ERROR,
+      usePsycheStore.setState((state) => ({
+        storageError: appendStorageNotices(state.storageError, currentKeptAsideNotice(), STORAGE_UNAVAILABLE_ERROR),
         storageBytes: 0,
-      });
+      }));
     });
   }
 }
